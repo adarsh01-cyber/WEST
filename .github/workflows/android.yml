@@ -6,9 +6,13 @@ on:
     branches:
       - main
       - west-fix
+      - west-hybrid-intelligence-security
     tags:
       - 'v*'
   pull_request:
+
+env:
+  WEST_GATEWAY_URL: ${{ vars.WEST_GATEWAY_URL }}
 
 permissions:
   contents: read

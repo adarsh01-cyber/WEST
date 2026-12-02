@@ -1,0 +1,6 @@
+WEST v0.5.26
+• Optional Cloudflare gateway with direct Render fallback and preserved room authority.
+• Refined Smart Queue ranking for script and version signals.
+• Optional AI-assisted music search with server-side credentials and bounded quota.
+• Smaller default audio and artwork caches; existing settings preserved.
+• Release signing requires explicit credentials.

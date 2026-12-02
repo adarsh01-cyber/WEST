@@ -1,6 +1,8 @@
 package it.vfsfitvnm.vimusic.together
 
 import android.content.Context
+import it.vfsfitvnm.vimusic.BuildConfig
+import java.io.IOException
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
@@ -24,6 +26,35 @@ import kotlin.math.abs
 /** Server-authoritative rooms. All player access happens on its main looper. */
 object WestTogether {
     const val DEFAULT_SERVER = "https://west-together.onrender.com"
+    private val gateway = BuildConfig.WEST_GATEWAY_URL
+    private var transportBase = DEFAULT_SERVER
+    private val edgeHttp by lazy { http.newBuilder().callTimeout(8, TimeUnit.SECONDS).build() }
+
+    // Both routes reach the same authoritative Render room. Never replay a
+    // potentially successful room-creation POST to another endpoint.
+    private fun readRoute(path: String): Response {
+        if (gateway.isNotBlank()) {
+            try {
+                val response = edgeHttp.newCall(Request.Builder().url(gateway + path).build()).execute()
+                if (response.code < 500 && response.code != 429) return response
+                response.close()
+            } catch (_: IOException) { }
+        }
+        return http.newCall(Request.Builder().url(DEFAULT_SERVER + path).build()).execute()
+    }
+    private fun selectTransport(): String {
+        if (gateway.isNotBlank()) {
+            try {
+                edgeHttp.newCall(Request.Builder().url(gateway + "/healthz").build()).execute().use {
+                    if (it.isSuccessful) return gateway
+                }
+            } catch (_: IOException) { }
+        }
+        http.newCall(Request.Builder().url(DEFAULT_SERVER + "/healthz").build()).execute().use {
+            if (!it.isSuccessful) error("Server is waking up. Try again shortly.")
+        }
+        return DEFAULT_SERVER
+    }
     data class Room(val code: String = "", val status: String = "", val members: List<Pair<String, String>> = emptyList(),
                     val host: Boolean = false, val hostOnly: Boolean = false, val track: String = "", val busy: Boolean = false,
                     val capacity: Int = 5, val connectedMembers: Set<String> = emptySet(),
@@ -34,7 +65,7 @@ object WestTogether {
     data class Preview(val code: String, val host: String, val members: Int, val capacity: Int, val full: Boolean)
     suspend fun preview(code: String): Preview = withContext(Dispatchers.IO) {
         require(code.matches(Regex("[A-Z0-9]{6}"))) { "Enter a valid room code." }
-        http.newCall(Request.Builder().url("$DEFAULT_SERVER/api/parties/$code/preview").build()).execute().use { response ->
+        readRoute("/api/parties/$code/preview").use { response ->
             val data = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull()
             if (!response.isSuccessful) error(when (response.code) {
                 404 -> "Party not found or expired."
@@ -446,17 +477,13 @@ object WestTogether {
                 // Warm the free instance with a safe GET rather than retrying
                 // a room-creation POST that might already have succeeded.
                 mutable.value = mutable.value.copy(status = "Getting Together ready…")
-                withContext(Dispatchers.IO) {
-                    http.newCall(Request.Builder().url(base + "/healthz").build()).execute().use {
-                        if (!it.isSuccessful) error("Server is waking up. Try again shortly.")
-                    }
-                }
+                val transport = withContext(Dispatchers.IO) { selectTransport() }
                 if (attempt != generation) return@launch
                 mutable.value = mutable.value.copy(status = "Connecting…")
                 val body = JSONObject().put("userId", id).put("deviceId", id).put("displayName", nickname.trim().take(40))
                 if (normalized == null) body.put("maxMembers", capacity.coerceIn(2, 10))
                 val endpoint = if (normalized == null) "/api/parties" else "/api/parties/$normalized/join"
-                val request = Request.Builder().url(base + endpoint).post(body.toString().toRequestBody("application/json".toMediaType())).build()
+                val request = Request.Builder().url(transport + endpoint).post(body.toString().toRequestBody("application/json".toMediaType())).build()
                 val result = withContext(Dispatchers.IO) {
                     http.newCall(request).execute().use {
                         val data = runCatching { JSONObject(it.body?.string().orEmpty()) }.getOrNull()
@@ -472,6 +499,7 @@ object WestTogether {
                 if (attempt != generation) return@launch
                 val s = Session(base, result.getString("code"), result.getString("token"), result.getJSONObject("you").getString("memberId"))
                 session = s
+                transportBase = transport
                 lastResumeStamp = 0L
                 saveResume()
                 playback = null
@@ -537,7 +565,7 @@ object WestTogether {
     }
 
     private fun connect(s: Session, attempt: Int) {
-        val request = Request.Builder().url(s.base + "/ws/parties/" + s.code)
+        val request = Request.Builder().url(transportBase + "/ws/parties/" + s.code)
             .header("Authorization", "Bearer " + s.token).build()
         lastFrameAt = SystemClock.elapsedRealtime()
         socket = http.newWebSocket(request, object : WebSocketListener() {
@@ -616,6 +644,7 @@ object WestTogether {
             return
         }
         
+        if (gateway.isNotBlank()) transportBase = if (transportBase == gateway) DEFAULT_SERVER else gateway
         reconnect?.cancel()
         reconnect = scope.launch {
             delay(retryDelay / 2 + kotlin.random.Random.nextLong(retryDelay + 1))

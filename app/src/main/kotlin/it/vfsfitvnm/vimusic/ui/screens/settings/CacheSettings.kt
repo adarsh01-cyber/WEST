@@ -47,11 +47,11 @@ fun CacheSettings() {
 
     var coilDiskCacheMaxSize by rememberPreference(
         coilDiskCacheMaxSizeKey,
-        CoilDiskCacheMaxSize.`128MB`
+        CoilDiskCacheMaxSize.`64MB`
     )
     var exoPlayerDiskCacheMaxSize by rememberPreference(
         exoPlayerDiskCacheMaxSizeKey,
-        ExoPlayerDiskCacheMaxSize.`2GB`
+        ExoPlayerDiskCacheMaxSize.`512MB`
     )
 
     Column(
@@ -66,7 +66,7 @@ fun CacheSettings() {
             )
     ) {
         SettingsHeader("Storage")
-        SettingsDescription("Older unused cached resources are cleared when cache limits are reached.")
+        SettingsDescription("Older unused cached resources are cleared when cache limits are reached. Changes to limits take effect after restarting WEST. Higher limits improve offline playback.")
 
         Coil.imageLoader(context).diskCache?.let { diskCache ->
             val used = diskCache.size
