@@ -8,3 +8,5 @@ Render remains authoritative for room state and Gemini. Cloudflare is optional f
 4. Build with the original signing key. Test two-device room create, join, playback, reconnect, and leave through both paths before releasing v0.5.27. Verify existing Gemini and updater behavior. Do not automatically ping Render to keep the free instance awake.
 
 Use the Workers Free plan; check your usage limits. No new paid services, API keys or domain purchase required. No Cloudflare caching of private state. No deployment automatically occurs merely by merging this branch.
+
+Cloudflare deployment initialized.
