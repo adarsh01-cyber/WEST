@@ -204,6 +204,8 @@ Bug reports use the issue templates in `.github/ISSUE_TEMPLATE/`.
 
 ## Selected contributions
 
+See [Adarsh Singh’s contribution record](https://github.com/adarsh01-cyber/adarsh01-cyber/blob/main/docs/west-contributions.md) for the development timeline, commit evidence, and credit for collaborative work.
+
 | Area | Work in upstream |
 | --- | --- |
 | Playback synchronization | Together 2.0 room state with Cloudflare Durable Objects, Android playback integration, and reconnection work ([PR #32](https://github.com/iaaryans/WEST/pull/32)). |
