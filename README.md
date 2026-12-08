@@ -21,6 +21,8 @@
 
 ## About
 
+This repository is Adarsh Singh’s development fork. The [upstream project](https://github.com/iaaryans/WEST) hosts official releases. WEST is collaborative work with [Aaryan](https://github.com/iaaryans), building on ViMusic and its contributors.
+
 WEST is a free, ad-free Android music client that streams from YouTube Music. It started as a rework of [ViMusic](https://github.com/vfsfitvnm/ViMusic) and grew into its own player: reliable playback, a personalized Home, mood-based discovery, listening statistics with a Wrapped-style annual summary, Spotify playlist import, branded song share cards, and a built-in updater that fetches new versions straight from GitHub Releases.
 
 No account is required for normal listening. Playlists and listening history are stored locally unless you explicitly use sharing or another network feature. Optional analytics and local crash reports are off by default. See the [privacy notice](PRIVACY.md) for network services and data handling.
@@ -31,14 +33,14 @@ WEST v0.5.29 introduces production Together 2.0 rooms with six-character invitat
 
 | | |
 | --- | --- |
-| **Latest release** | [**WEST v0.5.29**](https://github.com/iaaryans/WEST/releases/latest) — 2 December 2026 |
-| **Direct APK** | [`WEST-v0.5.29.apk`](https://github.com/iaaryans/WEST/releases/download/v0.5.29/WEST-v0.5.29.apk) (6.34 MB, signed, R8-optimized) |
-| **Checksum** | [`SHA256-v0.5.29.txt`](https://github.com/iaaryans/WEST/releases/download/v0.5.29/SHA256-v0.5.29.txt) |
+| **Latest release** | [**WEST v0.5.30**](https://github.com/iaaryans/WEST/releases/tag/v0.5.30) · 7 December 2026 |
+| **Direct APK** | [`WEST-v0.5.30.apk`](https://github.com/iaaryans/WEST/releases/download/v0.5.30/WEST-v0.5.30.apk) |
+| **Checksum** | [`SHA256-v0.5.30.txt`](https://github.com/iaaryans/WEST/releases/download/v0.5.30/SHA256-v0.5.30.txt) |
 | **Requires** | Android 5.0 (API 21) or newer |
 
 **Install:**
 
-1. Download `WEST-v0.5.29.apk` from the release page.
+1. Download `WEST-v0.5.30.apk` from the release page.
 2. Open it on your device and allow installs from that source when Android asks.
 3. Launch WEST and start listening.
 
@@ -127,6 +129,7 @@ Release APKs are built and signed by GitHub Actions: configured pushes and pull 
 
 | Version | Released | Highlights |
 | --- | --- | --- |
+| [v0.5.30](https://github.com/iaaryans/WEST/releases/tag/v0.5.30) | 7 Dec 2026 | Sound & Signature, Audio Studio, Wrapped and Insights updates |
 | [v0.5.29](https://github.com/iaaryans/WEST/releases/tag/v0.5.29) | 2 Dec 2026 | Together 2.0, durable room state, encrypted membership recovery |
 | [v0.5.28](https://github.com/iaaryans/WEST/releases/tag/v0.5.28) | 2 Dec 2026 | Opt-in diagnostics, APK integrity checks, storage presets |
 | [v0.5.27](https://github.com/iaaryans/WEST/releases/tag/v0.5.27) | 2 Dec 2026 | Optional legacy Cloudflare gateway and Render fallback |
@@ -198,6 +201,14 @@ Release APKs are built and signed by GitHub Actions: configured pushes and pull 
 4. Open a pull request — contributions are accepted under GPL-3.0.
 
 Bug reports use the issue templates in `.github/ISSUE_TEMPLATE/`.
+
+## Selected contributions
+
+| Area | Work in upstream |
+| --- | --- |
+| Playback synchronization | Together 2.0 room state with Cloudflare Durable Objects, Android playback integration, and reconnection work ([PR #32](https://github.com/iaaryans/WEST/pull/32)). |
+| Android product and UI | Audio Studio, the floating mini-player, Wrapped, and Listening Insights updates ([PR #34](https://github.com/iaaryans/WEST/pull/34)). |
+| Reliability | Smart Queue filtering, storage presets, updater integrity checks, and regression coverage ([PR #31](https://github.com/iaaryans/WEST/pull/31)). |
 
 ## Acknowledgements
 
