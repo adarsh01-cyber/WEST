@@ -536,6 +536,17 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
 
         intent.data = null
         this.intent = null
+        if (uri.scheme == "https" && uri.host == "westapp.netlify.app" && uri.pathSegments.firstOrNull() == "join") {
+            val segments = uri.pathSegments
+            val legacy = segments.size == 3 && segments[1] == "legacy"
+            val code = segments.lastOrNull().orEmpty().uppercase(java.util.Locale.ROOT)
+            val server = if (legacy) it.vfsfitvnm.vimusic.together.WestTogether.DEFAULT_SERVER else it.vfsfitvnm.vimusic.together.WestTogether.v2Origin
+            if ((segments.size == 2 || legacy) && server.isNotEmpty() &&
+                code.matches(if (legacy) Regex("[A-Z0-9]{6}") else Regex("[A-HJ-NP-Z2-9]{6}"))) {
+                togetherInvite = server to code
+            }
+            return
+        }
         if (uri.scheme == "west" && uri.host == "party") {
             val code = uri.lastPathSegment.orEmpty()
             val server = uri.getQueryParameter("server").orEmpty()
