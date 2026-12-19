@@ -288,6 +288,9 @@ interface Database {
     @Query("SELECT * FROM Format WHERE songId = :songId")
     fun format(songId: String): Flow<Format?>
 
+    @Query("SELECT * FROM Format WHERE songId = :songId")
+    fun cachedFormat(songId: String): Format?
+
     @Query("SELECT contentLength FROM Format WHERE songId = :songId")
     fun knownContentLength(songId: String): Long?
 

@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -17,145 +18,117 @@ private val json = Json {
     isLenient = true
 }
 
-private fun executePlayerRequest(videoId: String, visitorData: String?): PlayerResponse? {
-    return try {
-        val payload = """
-        {
-            "videoId": "$videoId",
-            "playbackContext": {
-                "contentPlaybackContext": {
-                    "html5Preference": "HTML5_PREF_WANTS",
-                    "signatureTimestamp": 20717
-                }
-            },
-            "contentCheckOk": true,
-            "racyCheckOk": true,
-            "context": {
-                "client": {
-                    "clientName": "VISIONOS",
-                    "clientVersion": "1.02",
-                    "deviceMake": "Apple",
-                    "deviceModel": "RealityDevice17,1",
-                    "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
-                    "osName": "visionOS",
-                    "osVersion": "26.5.23O471",
-                    "visitorData": "${visitorData ?: ""}",
-                    "hl": "en",
-                    "gl": "US"
-                }
-            }
-        }
-        """.trimIndent()
+class PlayerHttpException(val status: Int) : IOException("Player service returned HTTP $status")
+class InvalidPlayerResponseException : IOException("Invalid player response")
 
-        val conn = (URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false").openConnection() as HttpURLConnection).apply {
+internal fun decodePlayerResponse(code: Int, payload: String): PlayerResponse {
+    if (code !in 200..299) throw PlayerHttpException(code)
+    // Serialization errors may include signed stream URLs. Keep only the error category.
+    val response = try {
+        json.decodeFromString<PlayerResponse>(payload)
+    } catch (_: IllegalArgumentException) {
+        throw InvalidPlayerResponseException()
+    }
+    if (response.playabilityStatus?.status.isNullOrBlank()) throw InvalidPlayerResponseException()
+    return response
+}
+
+private fun requestPlayer(
+    payload: String,
+    configure: HttpURLConnection.() -> Unit
+): PlayerResponse {
+    val conn = URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+        .openConnection() as HttpURLConnection
+    try {
+        conn.apply {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 8000
             readTimeout = 8000
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("X-YouTube-Client-Name", "101")
-            setRequestProperty("X-YouTube-Client-Version", "1.02")
-            setRequestProperty("Origin", "https://www.youtube.com")
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15")
-            if (!visitorData.isNullOrBlank()) {
-                setRequestProperty("X-Goog-Visitor-Id", visitorData)
-            }
             setRequestProperty("X-Goog-FieldMask", "playabilityStatus.status,playerConfig.audioConfig,streamingData.adaptiveFormats,videoDetails.videoId")
+            configure()
         }
-
-        conn.outputStream.use { os ->
-            os.write(payload.toByteArray(Charsets.UTF_8))
-        }
-
+        conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
         val code = conn.responseCode
-        val responseText = if (code in 200..299) {
-            conn.inputStream.bufferedReader().use { it.readText() }
-        } else {
-            conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
-        }
-
-        println("[PlayerResolver] HTTP $code from YouTube player for $videoId: ${responseText.take(200)}")
-        json.decodeFromString<PlayerResponse>(responseText)
-    } catch (e: Exception) {
-        println("[PlayerResolver] Error fetching player for $videoId: $e")
-        null
+        if (code !in 200..299) throw PlayerHttpException(code)
+        return decodePlayerResponse(code, conn.inputStream.bufferedReader().use { it.readText() })
+    } finally {
+        conn.disconnect()
     }
 }
 
-private fun executeAndroidVrRequest(videoId: String): PlayerResponse? {
-    return try {
-        val payload = """
-        {
-            "videoId": "$videoId",
-            "context": {
-                "client": {
-                    "clientName": "ANDROID_VR",
-                    "clientVersion": "1.60.19",
-                    "hl": "en",
-                    "gl": "US"
-                }
+private fun executePlayerRequest(videoId: String, visitorData: String?): PlayerResponse {
+    val payload = """
+    {
+        "videoId": "$videoId",
+        "playbackContext": {
+            "contentPlaybackContext": {
+                "html5Preference": "HTML5_PREF_WANTS",
+                "signatureTimestamp": 20717
+            }
+        },
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+        "context": {
+            "client": {
+                "clientName": "VISIONOS",
+                "clientVersion": "1.02",
+                "deviceMake": "Apple",
+                "deviceModel": "RealityDevice17,1",
+                "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+                "osName": "visionOS",
+                "osVersion": "26.5.23O471",
+                "visitorData": "${visitorData ?: ""}",
+                "hl": "en",
+                "gl": "US"
             }
         }
-        """.trimIndent()
-
-        val conn = (URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 8000
-            readTimeout = 8000
-            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("User-Agent", "Mozilla/5.0")
-            setRequestProperty("X-Goog-FieldMask", "playabilityStatus.status,playerConfig.audioConfig,streamingData.adaptiveFormats,videoDetails.videoId")
+    }
+    """.trimIndent()
+    return requestPlayer(payload) {
+        setRequestProperty("X-YouTube-Client-Name", "101")
+        setRequestProperty("X-YouTube-Client-Version", "1.02")
+        setRequestProperty("Origin", "https://www.youtube.com")
+        setRequestProperty("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15")
+        if (!visitorData.isNullOrBlank()) {
+            setRequestProperty("X-Goog-Visitor-Id", visitorData)
         }
-
-        conn.outputStream.use { os ->
-            os.write(payload.toByteArray(Charsets.UTF_8))
-        }
-
-        val code = conn.responseCode
-        val responseText = if (code in 200..299) {
-            conn.inputStream.bufferedReader().use { it.readText() }
-        } else {
-            conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
-        }
-
-        json.decodeFromString<PlayerResponse>(responseText)
-    } catch (e: Exception) {
-        null
     }
 }
+
+private fun executeAndroidVrRequest(videoId: String): PlayerResponse {
+    val payload = """
+    {
+        "videoId": "$videoId",
+        "context": {
+            "client": {
+                "clientName": "ANDROID_VR",
+                "clientVersion": "1.60.19",
+                "hl": "en",
+                "gl": "US"
+            }
+        }
+    }
+    """.trimIndent()
+    return requestPlayer(payload) {
+        setRequestProperty("User-Agent", "Mozilla/5.0")
+    }
+}
+
+private fun PlayerResponse.hasAudio() =
+    playabilityStatus?.status == "OK" && streamingData?.highestQualityFormat != null
 
 suspend fun Innertube.player(body: PlayerBody) = runCatchingNonCancellable {
     withContext(Dispatchers.IO) {
-        // 1. Try VisionOS with cached visitorData
-        var visitorData = getOrFetchVisitorData()
-        var resp = executePlayerRequest(body.videoId, visitorData)
-
-        if (resp?.playabilityStatus?.status == "OK" && resp.streamingData?.highestQualityFormat != null) {
-            return@withContext resp
+        // Transport failures must reach the player. Only valid service responses
+        // belong in the existing client fallback path.
+        var response = executePlayerRequest(body.videoId, getOrFetchVisitorData())
+        if (response.playabilityStatus?.status == "LOGIN_REQUIRED") {
+            response = executePlayerRequest(body.videoId, getOrFetchVisitorData(forceRefresh = true))
         }
-
-        // If LOGIN_REQUIRED, refresh visitorData and retry once
-        if (resp?.playabilityStatus?.status == "LOGIN_REQUIRED" || resp == null) {
-            visitorData = getOrFetchVisitorData(forceRefresh = true)
-            resp = executePlayerRequest(body.videoId, visitorData)
-            if (resp?.playabilityStatus?.status == "OK" && resp.streamingData?.highestQualityFormat != null) {
-                return@withContext resp
-            }
-        }
-
-        // 2. Try Android VR client fallback
-        val vrResp = executeAndroidVrRequest(body.videoId)
-        if (vrResp?.playabilityStatus?.status == "OK" && vrResp.streamingData?.highestQualityFormat != null) {
-            return@withContext vrResp
-        }
-
-        // Return whatever response was obtained (or empty response with UNPLAYABLE)
-        resp ?: vrResp ?: PlayerResponse(
-            playabilityStatus = PlayerResponse.PlayabilityStatus(status = "UNPLAYABLE"),
-            playerConfig = null,
-            streamingData = null,
-            videoDetails = PlayerResponse.VideoDetails(videoId = body.videoId)
-        )
+        if (response.hasAudio()) return@withContext response
+        val alternative = executeAndroidVrRequest(body.videoId)
+        if (alternative.hasAudio()) alternative else response
     }
 }

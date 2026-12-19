@@ -19,7 +19,12 @@ inline val Timeline.windows: List<Timeline.Window>
     }
 
 val Player.shouldBePlaying: Boolean
-    get() = !(playbackState == Player.STATE_ENDED || !playWhenReady)
+    get() = playWhenReady && playbackState != Player.STATE_ENDED && playerError == null
+
+fun Player.playOrPrepare() {
+    if (playbackState == Player.STATE_IDLE) prepare()
+    play()
+}
 
 private data class ReplacedQueue(
     val items: List<MediaItem>, val index: Int, val position: Long,

@@ -24,7 +24,9 @@ import android.os.Bundle
 import android.media.audiofx.AudioEffect
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
-import android.net.Uri
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.Handler
 import android.os.PowerManager
 import android.text.format.DateUtils
@@ -34,7 +36,6 @@ import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat.startForegroundService
 import androidx.core.content.getSystemService
-import androidx.core.net.toUri
 import androidx.core.text.isDigitsOnly
 import androidx.media3.common.AudioAttributes
 import androidx.media3.exoplayer.audio.AudioCapabilities
@@ -55,9 +56,7 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.cache.Cache
-import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
@@ -76,13 +75,14 @@ import androidx.media3.exoplayer.audio.SonicAudioProcessor
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.mp4.FragmentedMp4Extractor
-import it.vfsfitvnm.innertube.Innertube
+import androidx.media3.extractor.mp4.Mp4Extractor
 import it.vfsfitvnm.innertube.models.NavigationEndpoint
-import it.vfsfitvnm.innertube.models.bodies.PlayerBody
-import it.vfsfitvnm.innertube.requests.player
+import it.vfsfitvnm.innertube.models.PlayerResponse.StreamingData.AdaptiveFormat
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.intelligence.IntelligencePreferences
 import it.vfsfitvnm.vimusic.intelligence.SmartQueueRanker
@@ -96,8 +96,8 @@ import it.vfsfitvnm.vimusic.models.Event
 import it.vfsfitvnm.vimusic.models.QueuedMediaItem
 import it.vfsfitvnm.vimusic.models.Song
 import it.vfsfitvnm.vimusic.query
+import it.vfsfitvnm.vimusic.together.WestTogether
 import it.vfsfitvnm.vimusic.utils.InvincibleService
-import it.vfsfitvnm.vimusic.utils.RingBuffer
 import it.vfsfitvnm.vimusic.utils.TimerJob
 import it.vfsfitvnm.vimusic.utils.YouTubeRadio
 import it.vfsfitvnm.vimusic.utils.activityPendingIntent
@@ -121,6 +121,7 @@ import it.vfsfitvnm.vimusic.utils.queueLoopEnabledKey
 import it.vfsfitvnm.vimusic.utils.smartContinueEnabledKey
 import it.vfsfitvnm.vimusic.utils.forcePlayFromBeginning
 import it.vfsfitvnm.vimusic.utils.resumePlaybackWhenDeviceConnectedKey
+import it.vfsfitvnm.vimusic.utils.playOrPrepare
 import it.vfsfitvnm.vimusic.utils.shouldBePlaying
 import it.vfsfitvnm.vimusic.utils.skipSilenceKey
 import it.vfsfitvnm.vimusic.utils.timer
@@ -132,6 +133,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.cancellable
 import kotlinx.coroutines.flow.collectLatest
@@ -142,6 +144,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -183,6 +186,10 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     private val coroutineScope = CoroutineScope(Dispatchers.IO) + Job()
 
     private var volumeNormalizationJob: Job? = null
+    private var retryJob: Job? = null
+    private var recovery = PlaybackRecovery()
+    private var retryPending by mutableStateOf(false)
+    @Volatile private var directPlayback: DirectPlayback? = null
 
     private var queueReady = false
     private var destroyed = false
@@ -327,6 +334,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             it.vfsfitvnm.vimusic.together.WestTogether.room
                 .map { it.code.isNotBlank() }.distinctUntilChanged().collectLatest { inParty ->
                 if (destroyed) return@collectLatest
+                if (inParty) cancelRetry()
                 updatePartyWakeLock(inParty)
                 refreshStudioDsp(inParty)
                 maybeNormalizeVolume()
@@ -371,6 +379,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
     override fun onDestroy() {
         destroyed = true
+        cancelRetry()
         updatePartyWakeLock(false)
         it.vfsfitvnm.vimusic.together.WestTogether.detach()
         // Restore/save only the personal queue, not the party queue.
@@ -443,7 +452,10 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-        maybeRecoverPlaybackError()
+        cancelRetry()
+        recovery = PlaybackRecovery()
+        directPlayback = null
+        if (mediaItem != null && player.playerError != null && !WestTogether.active) player.prepare()
         maybeNormalizeVolume()
         maybeProcessRadio()
 
@@ -506,8 +518,64 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         )
     }
 
-    private fun maybeRecoverPlaybackError() {
-        if (player.playerError != null) {
+    private fun cancelRetry() {
+        retryJob?.cancel()
+        retryJob = null
+        retryPending = false
+    }
+
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (!playWhenReady) cancelRetry()
+    }
+
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        // Also covers manual prepare from the notification, queue or mini-player.
+        if (playbackState != Player.STATE_IDLE) cancelRetry()
+    }
+
+    private fun networkAvailable(): Boolean {
+        val manager = getSystemService<ConnectivityManager>() ?: return true
+        if (Build.VERSION.SDK_INT < 23) return manager.activeNetworkInfo?.isConnected == true
+        val network = manager.activeNetwork ?: return false
+        return manager.getNetworkCapabilities(network)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+        cancelRetry()
+        val id = player.currentMediaItem?.mediaId ?: return
+        val index = player.currentMediaItemIndex
+        val failure = error.failure()
+        // No song identifiers, raw exception text, cookies or signed URLs in WEST diagnostics.
+        android.util.Log.w("PlayerService",
+            "Playback failed category=${failure.problem} code=${error.errorCode} http=${failure.httpStatus ?: 0}")
+        if (destroyed || !player.playWhenReady || WestTogether.active) return
+        val plan = recovery.next(failure.problem) ?: return
+        retryPending = true
+        retryJob = coroutineScope.launch(Dispatchers.Main) {
+            // onPlayerError runs immediately before the transition to IDLE.
+            delay(plan.delayMs)
+            if (plan.awaitNetwork) {
+                val online = withTimeoutOrNull(60_000L) {
+                    while (!networkAvailable()) delay(1000)
+                    true
+                }
+                if (online != true) {
+                    retryPending = false
+                    return@launch
+                }
+            }
+            retryPending = false
+            retryJob = null
+            if (!canRetry(
+                    sameError = player.playerError === error,
+                    sameItem = player.currentMediaItem?.mediaId == id && player.currentMediaItemIndex == index,
+                    playWhenReady = player.playWhenReady, idle = player.playbackState == Player.STATE_IDLE,
+                    inRoom = WestTogether.active, destroyed = destroyed
+                )) return@launch
+
+            if (plan.direct) directPlayback = DirectPlayback(id, plan.changeFormat)
+            // prepare retains the queue and playback position. Never force play over a user pause.
             player.prepare()
         }
     }
@@ -1027,18 +1095,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         }
     }
 
-    private fun createCacheDataSource(): DataSource.Factory {
-        return CacheDataSource.Factory().setCache(cache).apply {
-            setUpstreamDataSourceFactory(
-                DefaultHttpDataSource.Factory()
-                    .setConnectTimeoutMs(30000)
-                    .setReadTimeoutMs(16000)
-                    .setUserAgent("Mozilla/5.0 (Windows NT 10.0; rv:91.0) Gecko/20100101 Firefox/91.0")
-            )
-        }
-    }
-
-    // Read at most one existing cache chunk via the normal audio resolver.
+    // Only Together preloading is capped at 2 MiB. Normal playback is unbounded.
     // No extra player/audio output, and no speculative playlist downloads.
     private suspend fun warmPartyNext(id: String) = withContext(Dispatchers.IO) {
         val limit = 2L * 1024 * 1024
@@ -1058,113 +1115,48 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     }
 
     private fun createDataSourceFactory(): DataSource.Factory {
-        val chunkLength = 512 * 1024L * 4
-        val ringBuffer = RingBuffer<Pair<String, Uri>?>(2) { null }
+        val http = DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(12000)
+            .setReadTimeoutMs(16000)
+            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; rv:91.0) Gecko/20100101 Firefox/91.0")
+        return DataSource.Factory { AudioDataSource(cache, http, { directPlayback }, ::recordStream) }
+    }
 
-        return ResolvingDataSource.Factory(createCacheDataSource()) { dataSpec ->
-            val videoId = dataSpec.key ?: error("A key must be set")
-
-            // The final cached segment can be shorter than the normal network chunk.
-            val cachedBytes = cache.getCachedLength(videoId, dataSpec.position, Long.MAX_VALUE - dataSpec.position)
-            val remaining = if (cachedBytes > 0) Database.knownContentLength(videoId)?.minus(dataSpec.position) else null
-            if (remaining != null && remaining > 0 && cachedBytes >= remaining) {
-                val length = if (dataSpec.length > 0) minOf(remaining, dataSpec.length) else remaining
-                dataSpec.subrange(0, length)
-            } else if (cachedBytes >= chunkLength) {
-                dataSpec
-            } else {
-                when (videoId) {
-                    ringBuffer.getOrNull(0)?.first -> dataSpec.withUri(ringBuffer.getOrNull(0)!!.second)
-                    ringBuffer.getOrNull(1)?.first -> dataSpec.withUri(ringBuffer.getOrNull(1)!!.second)
-                    else -> {
-                        val urlResult = runBlocking(Dispatchers.IO) {
-                            Innertube.player(PlayerBody(videoId = videoId))
-                        }?.mapCatching { body ->
-                            val responseVideoId = body.videoDetails?.videoId
-                            if (responseVideoId != null && responseVideoId != videoId) {
-                                throw VideoIdMismatchException()
-                            }
-
-                            when (val status = body.playabilityStatus?.status) {
-                                "OK" -> body.streamingData?.highestQualityFormat?.let { format ->
-                                    val mediaItem = runBlocking(Dispatchers.Main) {
-                                        player.findNextMediaItemById(videoId)
-                                    }
-
-                                    if (mediaItem?.mediaMetadata?.extras?.getString("durationText") == null) {
-                                        format.approxDurationMs?.div(1000)
-                                            ?.let(DateUtils::formatElapsedTime)?.removePrefix("0")
-                                            ?.let { durationText ->
-                                                mediaItem?.mediaMetadata?.extras?.putString(
-                                                    "durationText",
-                                                    durationText
-                                                )
-                                                Database.updateDurationText(videoId, durationText)
-                                            }
-                                    }
-
-                                    query {
-                                        mediaItem?.let(Database::insert)
-
-                                        Database.insert(
-                                            it.vfsfitvnm.vimusic.models.Format(
-                                                songId = videoId,
-                                                itag = format.itag,
-                                                mimeType = format.mimeType,
-                                                bitrate = format.bitrate,
-                                                loudnessDb = body.playerConfig?.audioConfig?.normalizedLoudnessDb,
-                                                contentLength = format.contentLength,
-                                                lastModified = format.lastModified
-                                            )
-                                        )
-                                    }
-
-                                    android.util.Log.i("PlayerService", "Resolved playable stream for videoId=$videoId itag=${format.itag} mimeType=${format.mimeType} url=${format.url?.take(60)}")
-                                    format.url
-                                } ?: throw PlayableFormatNotFoundException()
-
-                                "UNPLAYABLE" -> {
-                                    android.util.Log.e("PlayerService", "Video $videoId is UNPLAYABLE")
-                                    throw UnplayableException()
-                                }
-                                "LOGIN_REQUIRED" -> {
-                                    android.util.Log.e("PlayerService", "Video $videoId returned LOGIN_REQUIRED")
-                                    throw LoginRequiredException()
-                                }
-                                else -> {
-                                    android.util.Log.e("PlayerService", "Video $videoId playability status: $status")
-                                    throw PlaybackException(
-                                        status,
-                                        null,
-                                        PlaybackException.ERROR_CODE_REMOTE_ERROR
-                                    )
-                                }
-                            }
-                        }
-
-                        urlResult?.getOrThrow()?.let { url ->
-                            ringBuffer.append(videoId to url.toUri())
-                            dataSpec.withUri(url.toUri())
-                                .subrange(dataSpec.uriPositionOffset, chunkLength)
-                        } ?: throw PlaybackException(
-                            null,
-                            urlResult?.exceptionOrNull(),
-                            PlaybackException.ERROR_CODE_REMOTE_ERROR
-                        )
-                    }
+    // Called after the transport has opened. Never block a loader on the player looper.
+    private fun recordStream(id: String, format: AdaptiveFormat, loudness: Float?) {
+        coroutineScope.launch(Dispatchers.Main) {
+            if (destroyed) return@launch
+            val item = player.findNextMediaItemById(id) ?: return@launch
+            if (item.mediaMetadata.title == null) return@launch
+            val extras = item.mediaMetadata.extras
+            val duration = if (extras?.getString("durationText") == null) {
+                format.approxDurationMs?.div(1000)?.let(DateUtils::formatElapsedTime)?.removePrefix("0")
+            } else null
+            if (duration != null) extras?.putString("durationText", duration)
+            query {
+                try {
+                    Database.insert(item)
+                    if (duration != null) Database.updateDurationText(id, duration)
+                    Database.insert(it.vfsfitvnm.vimusic.models.Format(
+                        songId = id, itag = format.itag, mimeType = format.mimeType,
+                        bitrate = format.bitrate, loudnessDb = loudness,
+                        contentLength = format.contentLength, lastModified = format.lastModified
+                    ))
+                } catch (_: SQLException) {
+                    android.util.Log.w("PlayerService", "Could not save stream metadata")
                 }
             }
         }
     }
 
     private fun createMediaSourceFactory(): MediaSource.Factory {
-        return DefaultMediaSourceFactory(createDataSourceFactory(), createExtractorsFactory())
-    }
-
-    private fun createExtractorsFactory(): ExtractorsFactory {
-        return ExtractorsFactory {
-            arrayOf(MatroskaExtractor(), FragmentedMp4Extractor())
-        }
+        return DefaultMediaSourceFactory(createDataSourceFactory(), ExtractorsFactory {
+            arrayOf(MatroskaExtractor(), FragmentedMp4Extractor(), Mp4Extractor())
+        }).setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
+            // One owner for retries, including Together's independent room controller.
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+                C.TIME_UNSET
+        })
     }
 
     private fun createRendersFactory(): RenderersFactory {
@@ -1196,6 +1188,23 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     }
 
     inner class Binder : AndroidBinder() {
+        val isRetryPending: Boolean get() = retryPending
+
+        fun retryTrack(id: String, error: PlaybackException) {
+            if (destroyed || player.currentMediaItem?.mediaId != id || player.playerError !== error) return
+            cancelRetry()
+            recovery = PlaybackRecovery()
+            directPlayback = null
+            player.prepare()
+            if (!WestTogether.active) player.play()
+        }
+
+        fun cancelTrackRetry() {
+            if (!retryPending) return
+            cancelRetry()
+            player.pause()
+        }
+
         internal fun subscribeStudioMeter() = studioProcessor.subscribeMeter()
         internal fun unsubscribeStudioMeter() = studioProcessor.unsubscribeMeter()
         internal fun studioMeterSnapshot(): FloatArray? = studioProcessor.meterSnapshot()
@@ -1371,7 +1380,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         private val coroutineScope: CoroutineScope,
         private val onNext: () -> Unit
     ) : MediaSession.Callback() {
-        override fun onPlay() = player.play()
+        override fun onPlay() = player.playOrPrepare()
         override fun onPause() = player.pause()
         override fun onSkipToPrevious() = runCatching(player::forceSeekToPrevious).let { }
         override fun onSkipToNext() = runCatching(onNext).let { }
@@ -1412,7 +1421,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Action.pause.value -> player.pause()
-                Action.play.value -> player.play()
+                Action.play.value -> player.playOrPrepare()
                 Action.next.value -> onNext()
                 Action.previous.value -> player.forceSeekToPrevious()
             }

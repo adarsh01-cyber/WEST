@@ -85,6 +85,7 @@ import it.vfsfitvnm.vimusic.utils.medium
 import it.vfsfitvnm.vimusic.utils.smartContinueEnabledKey
 import it.vfsfitvnm.vimusic.utils.queueLoopEnabledKey
 import it.vfsfitvnm.vimusic.utils.rememberPreference
+import it.vfsfitvnm.vimusic.utils.playOrPrepare
 import it.vfsfitvnm.vimusic.utils.shouldBePlaying
 import it.vfsfitvnm.vimusic.utils.shuffleQueue
 import it.vfsfitvnm.vimusic.utils.smoothScrollToTop
@@ -279,7 +280,7 @@ fun Queue(
                                             if (shouldBePlaying) {
                                                 player.pause()
                                             } else {
-                                                player.play()
+                                                player.playOrPrepare()
                                             }
                                         } else {
                                             player.seekToDefaultPosition(window.firstPeriodIndex)

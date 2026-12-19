@@ -2,7 +2,7 @@ package it.vfsfitvnm.vimusic.audio
 
 import it.vfsfitvnm.innertube.models.PlayerResponse.StreamingData.AdaptiveFormat
 
-/** Pure, testable planning. The existing resolver is unchanged until playback/cache migration is validated. */
+/** Shared audio selection policy. */
 internal enum class PlannedAudioQuality { DataSaver, Standard, High }
 
 internal fun plannedAudioFormat(
