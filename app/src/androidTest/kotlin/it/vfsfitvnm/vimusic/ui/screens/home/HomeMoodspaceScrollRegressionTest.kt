@@ -57,10 +57,32 @@ class HomeMoodspaceScrollRegressionTest {
         }
     }
 
+    @Test fun homeHeaderOpensSettingsAndInsightsDirectly() {
+        ActivityScenario.launch(MainActivity::class.java).use { activity ->
+            assertNotNull(findText("WEST logo"))
+            assertNotNull(findText("Listening Insights"))
+            assertNotNull(findText("Settings"))
+
+            tap("Settings")
+            assertNotNull(findText("Audio & playback"))
+            activity.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+
+            assertNotNull(findText("WEST logo"))
+            tap("Listening Insights")
+            assertNotNull(findText("Overview"))
+            assertNotNull(findText("Top Charts"))
+            activity.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+
+            assertNotNull(findText("WEST logo"))
+            assertNotNull(findText("Settings"))
+            assertNotNull(findText("Listening Insights"))
+        }
+    }
+
     @Test fun navigatingAndScrollingHomeAndMoodspaceDoesNotCrash() {
         ActivityScenario.launch(MainActivity::class.java).use {
             repeat(3) {
-                assertNotNull(findText("Top Picks"))
+                assertNotNull(findText("Top Picks for You"))
                 tap("Moodspace")
                 assertNotNull(findText("Explore moods & genres"))
                 scrollOnce(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)

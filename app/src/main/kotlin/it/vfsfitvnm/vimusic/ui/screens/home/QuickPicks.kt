@@ -5,10 +5,8 @@ import it.vfsfitvnm.vimusic.ui.components.themed.browsePageColor
 import it.vfsfitvnm.vimusic.ui.styling.glassSurface
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.border
 import it.vfsfitvnm.vimusic.WestSync
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.window.Popup
 import it.vfsfitvnm.vimusic.updater.AppUpdateManager
 import it.vfsfitvnm.vimusic.updater.UpdateUiState
 import androidx.compose.animation.ExperimentalAnimationApi
@@ -55,7 +53,6 @@ import it.vfsfitvnm.vimusic.ui.components.LocalMenuState
 import it.vfsfitvnm.vimusic.ui.performance.SmoothArtwork
 import it.vfsfitvnm.vimusic.ui.performance.HomeRelatedFeedCache
 import it.vfsfitvnm.vimusic.ui.performance.rememberPressMotion
-import it.vfsfitvnm.vimusic.ui.components.themed.HeaderIconButton
 import it.vfsfitvnm.vimusic.ui.components.themed.IconButton
 import it.vfsfitvnm.vimusic.ui.components.themed.NonQueuedMediaItemMenu
 import it.vfsfitvnm.vimusic.ui.items.AlbumItem
@@ -610,7 +607,6 @@ private fun HomeNowPlayingShelf(onOpenPlayer: () -> Unit) {
 }
 
 @Composable
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 private fun WestHomeActions(onSettings: () -> Unit, onInsights: () -> Unit) {
     val (palette, type) = LocalAppearance.current
     val state by AppUpdateManager.state.collectAsState()
@@ -635,75 +631,10 @@ private fun WestHomeActions(onSettings: () -> Unit, onInsights: () -> Unit) {
             modifier = Modifier.padding(12.dp).size(22.dp),
             description = if (state is UpdateUiState.ReadyToInstall) "Install update" else "Download update")
     }
-    val context = LocalContext.current
-    val connected = WestSync.connected
-    val profile = if (connected) com.google.android.gms.auth.api.signin.GoogleSignIn.getLastSignedInAccount(context) else null
-    val name = context.preferences.getString("west.name",null).orEmpty()
-        .ifBlank { profile?.displayName ?: "Guest" }
-    val login = it.vfsfitvnm.vimusic.ui.screens.settings.rememberWestLogin()
-    var open by remember { mutableStateOf(false) }
-    Box(Modifier.size(48.dp).clip(androidx.compose.foundation.shape.CircleShape)
-        .background(palette.text.copy(alpha=.12f)).clickable(onClickLabel="Open profile") { open=true },
-        contentAlignment=Alignment.Center) {
-        BasicText(name.take(1).uppercase(),style=type.s.semiBold)
-        if (profile?.photoUrl != null) coil.compose.AsyncImage(model=profile.photoUrl,
-            contentDescription="Profile", contentScale=ContentScale.Crop,
-            modifier=Modifier.size(40.dp).clip(androidx.compose.foundation.shape.CircleShape))
-    }
-    if (open) androidx.compose.ui.window.Dialog(
-        onDismissRequest = { open = false },
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        val panelShape = RoundedCornerShape(24.dp)
-        Box(Modifier.fillMaxSize()) {
-            Box(Modifier.matchParentSize().clickable(onClickLabel = "Close account menu") { open = false })
-            Column(Modifier.align(Alignment.TopCenter).padding(top = 25.dp, start = 18.dp, end = 18.dp)
-                .widthIn(max = 420.dp).fillMaxWidth().clip(panelShape)
-                .background(Brush.verticalGradient(listOf(palette.background1, palette.background2)))
-                .border(1.dp, palette.text.copy(alpha = .12f), panelShape).padding(horizontal = 18.dp, vertical = 14.dp)) {
-                BasicText("Switch account", style = type.l.semiBold, modifier = Modifier.padding(bottom = 8.dp))
-                Row(Modifier.fillMaxWidth().heightIn(min = 60.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape)
-                        .background(palette.accent.copy(alpha = .18f)), contentAlignment = Alignment.Center) {
-                        BasicText(name.take(1).uppercase(), style = type.s.semiBold)
-                        profile?.photoUrl?.let { photo ->
-                            coil.compose.AsyncImage(model = photo, contentDescription = null,
-                                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                        }
-                    }
-                    Column(Modifier.weight(1f)) {
-                        BasicText(name, style = type.s.semiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        BasicText(profile?.email ?: "Guest", style = type.xs.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (connected) Image(painterResource(R.drawable.checkmark), "Active account",
-                        Modifier.size(19.dp), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(palette.accent))
-                }
-                Spacer(Modifier.height(8.dp))
-                if (it.vfsfitvnm.vimusic.BuildConfig.APPLICATION_ID.endsWith(".winter2026")) {
-                    AccountMenuRow(if (connected) "Add or switch account" else "Continue with Google", R.drawable.add) {
-                        open = false
-                        if (connected) WestSync.client(context).signOut().addOnSuccessListener { login() }
-                        else login()
-                    }
-                }
-                AccountMenuRow("Listening Insights", R.drawable.west_insights) { open = false; onInsights() }
-                AccountMenuRow("Settings", R.drawable.gear) { open = false; onSettings() }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AccountMenuRow(label: String, icon: Int, action: () -> Unit) {
-    val (palette, type) = LocalAppearance.current
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-        .clickable(onClick = action).heightIn(min = 48.dp).padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        Image(painterResource(icon), null, Modifier.size(21.dp),
-            colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(palette.text))
-        BasicText(label, style = type.s)
-    }
+    IconButton(onClick = onInsights, icon = R.drawable.west_insights,
+        color = palette.text, modifier = Modifier.padding(12.dp).size(22.dp), description = "Listening Insights")
+    IconButton(onClick = onSettings, icon = R.drawable.gear,
+        color = palette.text, modifier = Modifier.padding(12.dp).size(22.dp), description = "Settings")
 }
 
 @Composable
