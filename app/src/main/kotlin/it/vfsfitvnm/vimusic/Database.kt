@@ -434,6 +434,33 @@ interface Database {
         }
     }
 
+    /**
+     * Persist an independent snapshot of the live queue as a local playlist.
+     * Membership is unique per song in WEST; keep the first occurrence and its order.
+     * The playlist, new songs and memberships are written atomically.
+     */
+    @Transaction
+    fun saveQueueAsPlaylist(name: String, items: List<MediaItem>): Long {
+        val playlistName = name.trim()
+        require(playlistName.isNotEmpty())
+        require(items.isNotEmpty() && items.all { it.mediaId.isNotBlank() })
+
+        val playlistId = insert(Playlist(name = playlistName))
+        check(playlistId > 0L)
+        items.distinctBy { it.mediaId }.forEachIndexed { position, item ->
+            // Restored or partially described queue entries can lack a title.
+            // Never overwrite an existing song's saved metadata or listening history.
+            val playable = if (item.mediaMetadata.title.isNullOrBlank()) {
+                item.buildUpon().setMediaMetadata(
+                    item.mediaMetadata.buildUpon().setTitle(item.mediaId).build()
+                ).build()
+            } else item
+            insert(playable)
+            check(insert(SongPlaylistMap(item.mediaId, playlistId, position)) != -1L)
+        }
+        return playlistId
+    }
+
     @Update
     fun update(artist: Artist)
 

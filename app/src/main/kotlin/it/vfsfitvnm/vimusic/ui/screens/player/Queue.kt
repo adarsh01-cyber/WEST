@@ -5,6 +5,7 @@ import it.vfsfitvnm.vimusic.utils.restorePreviousQueue
 import it.vfsfitvnm.vimusic.ui.components.themed.MenuEntry
 
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentScope
 import androidx.compose.animation.AnimatedVisibility
@@ -44,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -64,6 +67,7 @@ import it.vfsfitvnm.compose.reordering.animateItemPlacement
 import it.vfsfitvnm.compose.reordering.draggedItem
 import it.vfsfitvnm.compose.reordering.rememberReorderingState
 import it.vfsfitvnm.compose.reordering.reorder
+import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.LocalPlayerServiceBinder
 import it.vfsfitvnm.vimusic.R
 import it.vfsfitvnm.vimusic.intelligence.SmartQueueRanker
@@ -74,6 +78,7 @@ import it.vfsfitvnm.vimusic.ui.components.MusicBars
 import it.vfsfitvnm.vimusic.ui.components.themed.FloatingActionsContainerWithScrollToTop
 import it.vfsfitvnm.vimusic.ui.components.themed.IconButton
 import it.vfsfitvnm.vimusic.ui.components.themed.QueuedMediaItemMenu
+import it.vfsfitvnm.vimusic.ui.components.themed.TextFieldDialog
 import it.vfsfitvnm.vimusic.ui.items.SongItem
 import it.vfsfitvnm.vimusic.ui.items.SongItemPlaceholder
 import it.vfsfitvnm.vimusic.ui.styling.Dimensions
@@ -82,6 +87,7 @@ import it.vfsfitvnm.vimusic.ui.styling.onOverlay
 import it.vfsfitvnm.vimusic.ui.styling.px
 import it.vfsfitvnm.vimusic.utils.DisposableListener
 import it.vfsfitvnm.vimusic.utils.medium
+import it.vfsfitvnm.vimusic.utils.mediaItems
 import it.vfsfitvnm.vimusic.utils.smartContinueEnabledKey
 import it.vfsfitvnm.vimusic.utils.queueLoopEnabledKey
 import it.vfsfitvnm.vimusic.utils.rememberPreference
@@ -90,7 +96,10 @@ import it.vfsfitvnm.vimusic.utils.shouldBePlaying
 import it.vfsfitvnm.vimusic.utils.shuffleQueue
 import it.vfsfitvnm.vimusic.utils.smoothScrollToTop
 import it.vfsfitvnm.vimusic.utils.windows
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @ExperimentalFoundationApi
 @ExperimentalAnimationApi
@@ -103,6 +112,46 @@ fun Queue(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val (colorPalette, typography, thumbnailShape) = LocalAppearance.current
+    val context = LocalContext.current
+    val saveScope = rememberCoroutineScope()
+    var queueToSave by remember { mutableStateOf<List<MediaItem>?>(null) }
+    var savingQueue by remember { mutableStateOf(false) }
+
+    queueToSave?.let { snapshot ->
+        val songCount = snapshot.distinctBy { it.mediaId }.size
+        TextFieldDialog(
+            hintText = "Playlist name",
+            initialTextInput = "Queue ($songCount songs)",
+            doneText = "Save",
+            isTextInputValid = { it.isNotBlank() },
+            onDismiss = { queueToSave = null },
+            onDone = { name ->
+                if (!savingQueue) {
+                    savingQueue = true
+                    saveScope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                Database.saveQueueAsPlaylist(name, snapshot)
+                            }
+                            val message = if (songCount < snapshot.size) {
+                                "Saved $songCount songs to Library (repeats omitted)"
+                            } else {
+                                "Saved $songCount songs to Library"
+                            }
+                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "Could not save playlist. Try again.", Toast.LENGTH_SHORT).show()
+                        } finally {
+                            savingQueue = false
+                        }
+                    }
+                }
+            }
+        )
+    }
+
 
     val windowInsets = WindowInsets.systemBars
 
@@ -358,6 +407,20 @@ fun Queue(
                     onClick = {
                         menuState.display {
                             Menu {
+                                MenuEntry(
+                                    icon = R.drawable.playlist,
+                                    text = "Save queue as playlist",
+                                    enabled = windows.isNotEmpty() && !savingQueue,
+                                    onClick = {
+                                        // Capture the full visible queue now (including already played songs),
+                                        // not just the remaining tracks or future radio recommendations.
+                                        val snapshot = player.currentTimeline.mediaItems
+                                        menuState.hide()
+                                        if (snapshot.isNotEmpty() && !savingQueue) {
+                                            queueToSave = snapshot
+                                        }
+                                    }
+                                )
                                 if (player.canRestoreQueue()) MenuEntry(R.drawable.playlist, "Restore previous queue", onClick = {
                                     menuState.hide()
                                     binder.stopRadio()
