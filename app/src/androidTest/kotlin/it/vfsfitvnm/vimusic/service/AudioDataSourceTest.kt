@@ -16,6 +16,43 @@ import org.junit.Test
 
 /** Exercise the real Media3 cache and the same resolver boundary as playback without a live provider. */
 class AudioDataSourceTest {
+    @Test fun downloadedSongSeeksWithoutCacheOrNetwork() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val folder = File(context.cacheDir, "download-test-" + System.nanoTime())
+        val database = StandaloneDatabaseProvider(context)
+        val cache = SimpleCache(folder.resolve("cache"), NoOpCacheEvictor(), database)
+        try {
+            val id = "abcdef123_-"
+            val bytes = "0000ftyp123456789".toByteArray()
+            val input = bytes.inputStream()
+            val store = SongDownloadStore(folder.resolve("offline"))
+            store.save(id, bytes.size.toLong(), { input.read(it) }, {}, {})
+            val restored = store.restore()
+            val source = AudioDataSource(cache, DataSource.Factory { error("Network used") },
+                { null }, { _, _, _ -> error("Stream opened") }, { restored[it]?.file }) {
+                error("Resolver used")
+            }
+            for (position in listOf(0, 8, 1)) {
+                val spec = DataSpec.Builder().setKey(id).setUri(id)
+                    .setPosition(position.toLong()).setLength(5L).build()
+                try {
+                    assertEquals(5L, source.open(spec))
+                    val buffer = ByteArray(5)
+                    assertEquals(5, source.read(buffer, 0, buffer.size))
+                    assertArrayEquals(bytes.copyOfRange(position, position + 5), buffer)
+                    assertEquals(-1, source.read(buffer, 0, buffer.size))
+                } finally {
+                    source.close()
+                }
+            }
+            assertTrue(cache.keys.isEmpty())
+        } finally {
+            cache.release()
+            database.close()
+            folder.deleteRecursively()
+        }
+    }
+
     @Test fun cachedPrefixContinuesAtCorrectByteAndCompletedTrackStaysOffline() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val folder = File(context.cacheDir, "stream-test-" + System.nanoTime())

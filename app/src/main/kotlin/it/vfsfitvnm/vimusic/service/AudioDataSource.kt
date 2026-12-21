@@ -3,6 +3,8 @@ package it.vfsfitvnm.vimusic.service
 import android.net.Uri
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
@@ -14,11 +16,30 @@ import it.vfsfitvnm.innertube.models.bodies.PlayerBody
 import it.vfsfitvnm.innertube.requests.InvalidPlayerResponseException
 import it.vfsfitvnm.innertube.requests.player
 import it.vfsfitvnm.vimusic.Database
+import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
 import kotlinx.coroutines.runBlocking
 
 internal data class DirectPlayback(val mediaId: String, val changeFormat: Boolean)
+
+internal fun audioHttpFactory() = DefaultHttpDataSource.Factory()
+        .setConnectTimeoutMs(12000)
+        .setReadTimeoutMs(16000)
+        .setUserAgent("Mozilla/5.0 (Windows NT 10.0; rv:91.0) Gecko/20100101 Firefox/91.0")
+
+internal suspend fun resolveAudio(id: String): PlayerResponse =
+    Innertube.player(PlayerBody(videoId = id))?.getOrThrow() ?: throw InterruptedIOException()
+
+internal fun PlayerResponse.checkPlayable(id: String) {
+    if (videoDetails?.videoId?.let { it != id } == true) throw VideoIdMismatchException()
+    when (playabilityStatus?.status) {
+        "OK" -> Unit
+        "LOGIN_REQUIRED" -> throw LoginRequiredException()
+        "UNPLAYABLE", "ERROR", "LIVE_STREAM_OFFLINE" -> throw UnplayableException()
+        else -> throw InvalidPlayerResponseException()
+    }
+}
 
 /**
  * One instance per Media3 period. CacheDataSource opens the network source only for holes.
@@ -29,14 +50,13 @@ internal class AudioDataSource(
     private val http: DataSource.Factory,
     private val directPlayback: () -> DirectPlayback?,
     private val onStreamOpened: (String, AdaptiveFormat, Float?) -> Unit,
-    private val resolve: (String) -> PlayerResponse = { id ->
-        runBlocking { Innertube.player(PlayerBody(videoId = id)) }
-            ?.getOrThrow() ?: throw InterruptedIOException()
-    }
+    private val downloadedFile: (String) -> File? = SongDownloads::fileFor,
+    private val resolve: (String) -> PlayerResponse = { id -> runBlocking { resolveAudio(id) } }
 ) : DataSource {
     private val listeners = mutableListOf<TransferListener>()
     private var source: DataSource? = null
     private var selected: AudioIdentity? = null
+    private var local: File? = null
     private var selectedId: String? = null
 
     override fun addTransferListener(transferListener: TransferListener) {
@@ -49,8 +69,18 @@ internal class AudioDataSource(
         if (selectedId != id) {
             selectedId = id
             selected = null
+            // Pin the source for this period. A download finishing mid-stream may be a different itag.
+            local = downloadedFile(id)
         }
         val direct = directPlayback()?.takeIf { it.mediaId == id }
+        if (direct == null) {
+            local?.takeIf { it.isFile }?.let { file ->
+                val reader = FileDataSource()
+                source = reader
+                listeners.forEach(reader::addTransferListener)
+                return reader.open(dataSpec.withUri(Uri.fromFile(file)))
+            }
+        }
         val next = if (direct != null) {
             // The alternate representation must never read or overwrite the original spans.
             Stream(id, direct)
@@ -107,13 +137,7 @@ internal class AudioDataSource(
         override fun open(dataSpec: DataSpec): Long {
             original = dataSpec.uri
             val response = resolve(id)
-            if (response.videoDetails?.videoId?.let { it != id } == true) throw VideoIdMismatchException()
-            when (response.playabilityStatus?.status) {
-                "OK" -> Unit
-                "LOGIN_REQUIRED" -> throw LoginRequiredException()
-                "UNPLAYABLE", "ERROR", "LIVE_STREAM_OFFLINE" -> throw UnplayableException()
-                else -> throw InvalidPlayerResponseException()
-            }
+            response.checkPlayable(id)
             val stored = if (direct == null && cache.getCachedSpans(id).isNotEmpty()) {
                 savedIdentity(id) ?: throw IncompatibleCacheException()
             } else null

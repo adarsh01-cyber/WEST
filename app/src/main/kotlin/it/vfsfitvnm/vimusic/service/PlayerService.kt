@@ -55,7 +55,6 @@ import androidx.media3.common.Timeline
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.NoOpCacheEvictor
@@ -1115,10 +1114,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     }
 
     private fun createDataSourceFactory(): DataSource.Factory {
-        val http = DefaultHttpDataSource.Factory()
-            .setConnectTimeoutMs(12000)
-            .setReadTimeoutMs(16000)
-            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; rv:91.0) Gecko/20100101 Firefox/91.0")
+        val http = audioHttpFactory()
         return DataSource.Factory { AudioDataSource(cache, http, { directPlayback }, ::recordStream) }
     }
 

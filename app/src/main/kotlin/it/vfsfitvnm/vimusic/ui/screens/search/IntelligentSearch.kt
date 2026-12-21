@@ -1,5 +1,6 @@
 package it.vfsfitvnm.vimusic.ui.screens.search
 
+import it.vfsfitvnm.vimusic.service.SongDownloads
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -73,6 +74,7 @@ internal fun IntelligentSearch(onSearch: (String)->Unit, sharedInput: String? = 
     var offline by rememberSaveable { mutableStateOf(false) }
     var preview by rememberSaveable(input) { mutableStateOf<String?>(null) }
     val request = remember(input,artist,excluded) { discoveryRequest(input,artist,excluded) }
+    val downloads by SongDownloads.saved.collectAsState()
     val local by remember { Database.discoveryRows() }.collectAsState(emptyList())
     val binder = LocalPlayerServiceBinder.current
     val scope = rememberCoroutineScope()
@@ -99,14 +101,14 @@ internal fun IntelligentSearch(onSearch: (String)->Unit, sharedInput: String? = 
     }
     val remoteById=remember(remote) { remote.associateBy { it.key } }
     val suggested=input.isBlank() && artist.isBlank() && excluded.isBlank() && kind=="All" && limit==0 && !offline
-    val groups by produceState(initialValue=emptyList<List<DiscoveryRow>>(),local,remote,request,kind,limit,offline,binder,suggested) {
+    val groups by produceState(initialValue=emptyList<List<DiscoveryRow>>(),local,remote,request,kind,limit,offline,binder,suggested,downloads) {
         value=withContext(Dispatchers.Default) {
             val web=remote.map { DiscoveryRow(it.key,it.info?.name.orEmpty(),it.authors.orEmpty().joinToString("") { a->a.name.orEmpty() },"Songs",it.durationText.orEmpty(),0,null,"") }
             val rows=(local+web).distinctBy { it.kind to it.id }
             rows.asSequence().filter { kind=="All" || kind==it.kind }
                 .filter { !suggested || it.kind=="Songs" && it.listened>0 }
                 .filter { limit==0 || (secondsOf(it.duration) ?: Int.MAX_VALUE)<limit }
-                .filter { !(offline||request.offline) || (it.length?.let { n-> n>0 && binder?.cache?.isCached(it.id,0,n)==true }==true) }
+                .filter { !(offline||request.offline) || (it.kind == "Songs" && it.id in downloads) || (it.length?.let { n-> n>0 && binder?.cache?.isCached(it.id,0,n)==true }==true) }
                 .map { it to discoveryScore(it,request,it.kind=="Songs" && remoteById.containsKey(it.id)) }
                 .filter { it.second>=0 }.sortedWith(compareByDescending<Pair<DiscoveryRow,Int>> { it.second }.thenByDescending { it.first.listened }.thenBy { it.first.title })
                 .map { it.first }.take(if(suggested) 10 else 250).groupBy(::groupOf).values.toList()

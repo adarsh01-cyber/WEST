@@ -298,6 +298,9 @@ interface Database {
     @Query("SELECT Song.*, contentLength FROM Song JOIN Format ON id = songId WHERE contentLength IS NOT NULL AND totalPlayTimeMs > 0 ORDER BY Song.ROWID DESC")
     fun songsWithContentLength(): Flow<List<SongWithContentLength>>
 
+    @Query("SELECT * FROM Song WHERE id IN (:ids) ORDER BY ROWID DESC")
+    fun downloadedSongs(ids: List<String>): List<Song>
+
     @Query("""
         UPDATE SongPlaylistMap SET position = 
           CASE 

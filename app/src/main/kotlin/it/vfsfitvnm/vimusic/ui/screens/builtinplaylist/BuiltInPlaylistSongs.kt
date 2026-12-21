@@ -1,5 +1,6 @@
 package it.vfsfitvnm.vimusic.ui.screens.builtinplaylist
 
+import it.vfsfitvnm.vimusic.service.SongDownloads
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -28,7 +29,6 @@ import it.vfsfitvnm.vimusic.LocalPlayerServiceBinder
 import it.vfsfitvnm.vimusic.R
 import it.vfsfitvnm.vimusic.enums.BuiltInPlaylist
 import it.vfsfitvnm.vimusic.models.Song
-import it.vfsfitvnm.vimusic.models.SongWithContentLength
 import it.vfsfitvnm.vimusic.ui.components.LocalMenuState
 import it.vfsfitvnm.vimusic.ui.components.themed.FloatingActionsContainerWithScrollToTop
 import it.vfsfitvnm.vimusic.ui.components.themed.MediaDetailHeader
@@ -45,9 +45,8 @@ import it.vfsfitvnm.vimusic.utils.asMediaItem
 import it.vfsfitvnm.vimusic.utils.enqueue
 import it.vfsfitvnm.vimusic.utils.forcePlayAtIndex
 import it.vfsfitvnm.vimusic.utils.forcePlayFromBeginning
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
+import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.text.BasicText
 
 @ExperimentalFoundationApi
 @ExperimentalAnimationApi
@@ -59,21 +58,13 @@ fun BuiltInPlaylistSongs(builtInPlaylist: BuiltInPlaylist) {
 
     var songs by persistList<Song>("${builtInPlaylist.name}/songs")
 
-    LaunchedEffect(Unit) {
+    val downloads by SongDownloads.saved.collectAsState()
+    LaunchedEffect(binder, builtInPlaylist) {
         when (builtInPlaylist) {
             BuiltInPlaylist.Favorites -> Database
                 .favorites()
 
-            BuiltInPlaylist.Offline -> Database
-                .songsWithContentLength()
-                .flowOn(Dispatchers.IO)
-                .map { songs ->
-                    songs.filter { song ->
-                        song.contentLength?.let {
-                            binder?.cache?.isCached(song.song.id, 0, song.contentLength)
-                        } ?: false
-                    }.map(SongWithContentLength::song)
-                }
+            BuiltInPlaylist.Offline -> SongDownloads.offlineSongs(binder?.cache)
         }.collect { songs = it }
     }
 
@@ -128,7 +119,7 @@ fun BuiltInPlaylistSongs(builtInPlaylist: BuiltInPlaylist) {
 
             if (songs.isEmpty()) item(key = "empty") {
                 DetailEmptyState(if (builtInPlaylist == BuiltInPlaylist.Offline) "No offline songs yet" else "No favorites yet",
-                    if (builtInPlaylist == BuiltInPlaylist.Offline) "Fully cached tracks will appear here." else "Like a song to add it to your favorites.")
+                    if (builtInPlaylist == BuiltInPlaylist.Offline) "Tap Download on a song to save it here. Fully cached songs also appear here." else "Like a song to add it to your favorites.")
             }
             itemsIndexed(
                 items = songs,
@@ -137,6 +128,9 @@ fun BuiltInPlaylistSongs(builtInPlaylist: BuiltInPlaylist) {
             ) { index, song ->
                 SongItem(
                     song = song,
+                    trailingContent = if (song.id in downloads) {
+                        { BasicText("Downloaded", style = LocalAppearance.current.typography.xxs.copy(color = colorPalette.accent)) }
+                    } else null,
                     thumbnailSizeDp = thumbnailSizeDp,
                     thumbnailSizePx = thumbnailSize,
                     modifier = Modifier
@@ -149,7 +143,9 @@ fun BuiltInPlaylistSongs(builtInPlaylist: BuiltInPlaylist) {
                                             onDismiss = menuState::hide
                                         )
 
-                                        BuiltInPlaylist.Offline -> InHistoryMediaItemMenu(
+                                        BuiltInPlaylist.Offline -> if (song.id in downloads) {
+                                            NonQueuedMediaItemMenu(mediaItem = song.asMediaItem, onDismiss = menuState::hide)
+                                        } else InHistoryMediaItemMenu(
                                             song = song,
                                             onDismiss = menuState::hide
                                         )

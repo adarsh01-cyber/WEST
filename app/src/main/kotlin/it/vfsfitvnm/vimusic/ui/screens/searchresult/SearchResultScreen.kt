@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import it.vfsfitvnm.vimusic.ui.components.themed.FilterPage
 
 
+import it.vfsfitvnm.vimusic.service.SongDownloads
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -103,6 +104,7 @@ fun SearchResultScreen(query: String, onSearchAgain: () -> Unit) {
                             val thumbnailSizeDp = Dimensions.thumbnails.song
                             val thumbnailSizePx = thumbnailSizeDp.px
 
+                            val downloads by SongDownloads.saved.collectAsState()
                             val saved by remember(query) { Database.searchPreview("%$query%") }.collectAsState(emptyList())
                             ItemsPage(
                                 tag = "searchResults/$query/songs",
@@ -132,7 +134,7 @@ fun SearchResultScreen(query: String, onSearchAgain: () -> Unit) {
                                                     saved.map { it.song.asMediaItem } + onlineSongResults.map { it.asMediaItem }
                                                 )
                                             }, trailingContent = {
-                                                val offline = row.contentLength?.let { it > 0 && binder?.cache?.isCached(row.song.id, 0, it) == true } == true
+                                                val offline = row.song.id in downloads || row.contentLength?.let { it > 0 && binder?.cache?.isCached(row.song.id, 0, it) == true } == true
                                                 BasicText(if (offline) "Offline" else "Saved", style = LocalAppearance.current.typography.xxs)
                                             })
                                         }

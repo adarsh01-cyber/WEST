@@ -479,6 +479,8 @@ fun MediaItemMenu(
                         .height(8.dp)
                 )
 
+                SongDownload(mediaItem, onDismiss)
+
                 onStartRadio?.let { onStartRadio ->
                     MenuEntry(
                         icon = R.drawable.radio,

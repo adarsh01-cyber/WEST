@@ -20,6 +20,9 @@ class MainApplication : Application(), ImageLoaderFactory {
         if (android.os.Build.VERSION.SDK_INT >= 28 && Application.getProcessName().endsWith(":libraryRestart")) return
         LibraryProfile.load(this)
         DatabaseInitializer()
+        it.vfsfitvnm.vimusic.service.SongDownloads.initialize(
+            this, noBackupFilesDir.resolve("downloads${LibraryProfile.suffix}")
+        )
         MusicBrowseCache.initialize(this)
         WestAnalytics.initialize(this, "A-EU-0738338387")
         WestAnalytics.trackEvent("app_started")

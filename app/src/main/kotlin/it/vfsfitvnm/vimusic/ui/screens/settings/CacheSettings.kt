@@ -1,5 +1,6 @@
 package it.vfsfitvnm.vimusic.ui.screens.settings
 
+import it.vfsfitvnm.vimusic.service.SongDownloads
 import android.text.format.Formatter
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.layout.*
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -72,6 +74,12 @@ fun CacheSettings() {
             SettingsEntry(title = "Low storage", text = "64 MB artwork + 32 MB audio; applies on restart", onClick = { coilDiskCacheMaxSize = CoilDiskCacheMaxSize.`64MB`; exoPlayerDiskCacheMaxSize = ExoPlayerDiskCacheMaxSize.`32MB` })
             SettingsEntry(title = "Balanced storage", text = "64 MB artwork + 512 MB audio; applies on restart", onClick = { coilDiskCacheMaxSize = CoilDiskCacheMaxSize.`64MB`; exoPlayerDiskCacheMaxSize = ExoPlayerDiskCacheMaxSize.`512MB` })
             SettingsEntry(title = "More offline cache", text = "256 MB artwork + 2 GB audio; applies on restart", onClick = { coilDiskCacheMaxSize = CoilDiskCacheMaxSize.`256MB`; exoPlayerDiskCacheMaxSize = ExoPlayerDiskCacheMaxSize.`2GB` })
+        }
+        val downloads by SongDownloads.saved.collectAsState()
+        SettingsGroup("Downloaded songs · ${downloads.size}") {
+            BasicText(Formatter.formatShortFileSize(context, downloads.values.sumOf { it.size }),
+                style = LocalAppearance.current.typography.xxl.semiBold)
+            SettingsDescription("Downloads are separate from the cache. To remove one, open its song menu in Library → Offline.")
         }
         SettingsGroup("Total cache in use") {
             CacheUsage(Formatter.formatShortFileSize(context, totalCache), totalCache, null)

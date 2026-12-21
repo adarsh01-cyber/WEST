@@ -1,5 +1,6 @@
 package it.vfsfitvnm.vimusic.ui.screens.localplaylist
 
+import it.vfsfitvnm.vimusic.service.SongDownloads
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,12 +27,13 @@ internal fun OfflinePlaylistAction(id: Long, onPlay: (List<Song>) -> Unit) {
     val binder = LocalPlayerServiceBinder.current ?: return
     val tracks by remember(id) { Database.playlistForOfflineCheck(id) }.collectAsState(initial = emptyList())
     if (tracks.isEmpty()) return
+    val downloads by SongDownloads.saved.collectAsState()
     val scope = rememberCoroutineScope()
     var ready by remember(tracks, binder) { mutableStateOf<List<Song>?>(null) }
     suspend fun available() = withContext(Dispatchers.IO) {
-        tracks.filter { row -> row.contentLength?.let { it > 0 && binder.cache.isCached(row.song.id, 0, it) } == true }.map { it.song }
+        tracks.filter { row -> row.song.id in downloads || row.contentLength?.let { it > 0 && binder.cache.isCached(row.song.id, 0, it) } == true }.map { it.song }
     }
-    LaunchedEffect(tracks, binder) {
+    LaunchedEffect(tracks, binder, downloads) {
         while (isActive) {
             ready = available()
             delay(10000)

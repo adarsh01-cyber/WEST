@@ -2,6 +2,7 @@ package it.vfsfitvnm.vimusic.ui.screens.player
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 
+import it.vfsfitvnm.vimusic.ui.components.themed.SongDownload
 import it.vfsfitvnm.vimusic.ui.components.themed.LocalReducedMotion
 
 
@@ -204,6 +205,7 @@ fun Controls(
             val label = selectedAudioFormat?.let(::audioFormatLabel).orEmpty()
             BasicText(label, Modifier.weight(1f), style = typography.xxs.copy(color = colorPalette.textSecondary),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
+            binder.player.currentMediaItem?.takeIf { it.mediaId == mediaId }?.let { SongDownload(it) }
             IconButton(icon = R.drawable.equalizer, color = colorPalette.accent,
                 description = "Audio Studio", onClick = { studioOpen = true },
                 modifier = Modifier.size(40.dp).padding(9.dp))

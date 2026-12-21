@@ -22,7 +22,6 @@ import it.vfsfitvnm.vimusic.R
 import it.vfsfitvnm.vimusic.models.Album
 import it.vfsfitvnm.vimusic.models.PlaylistPreview
 import it.vfsfitvnm.vimusic.models.Song
-import it.vfsfitvnm.vimusic.models.SongWithContentLength
 import it.vfsfitvnm.vimusic.utils.asMediaItem
 import it.vfsfitvnm.vimusic.utils.forcePlayAtIndex
 import it.vfsfitvnm.vimusic.utils.forcePlayFromBeginning
@@ -255,16 +254,7 @@ class PlayerMediaBrowserService : MediaBrowserService(), ServiceConnection {
                         .first()
                         .shuffled()
 
-                    MediaId.offline -> Database
-                        .songsWithContentLength()
-                        .first()
-                        .filter { song ->
-                            song.contentLength?.let {
-                                cache.isCached(song.song.id, 0, it)
-                            } ?: false
-                        }
-                        .map(SongWithContentLength::song)
-                        .shuffled()
+                    MediaId.offline -> SongDownloads.offlineSongs(cache).first().shuffled()
 
                     MediaId.playlists -> data
                         .getOrNull(1)
