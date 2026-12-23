@@ -79,4 +79,32 @@ class PlaybackRecoveryTest {
         assertFalse(valid(room = true))
         assertFalse(valid(stopped = true))
     }
+
+    @Test fun cacheBypassStillAllowsOneDecoderFallback() {
+        val recovery = PlaybackRecovery()
+        assertTrue(recovery.next(PlaybackProblem.CACHE)!!.direct)
+        assertNull(recovery.next(PlaybackProblem.CACHE))
+        assertTrue(recovery.next(PlaybackProblem.FORMAT)!!.changeFormat)
+        assertNull(recovery.next(PlaybackProblem.FORMAT))
+        assertNull(recovery.next(PlaybackProblem.CACHE))
+    }
+
+    @Test fun silentStallHasItsOwnSingleAttemptPerItem() {
+        val recovery = PlaybackRecovery()
+        assertTrue(recovery.claimStallRetry())
+        assertFalse(recovery.claimStallRetry())
+        assertNotNull(recovery.next(PlaybackProblem.TIMEOUT))
+        assertFalse(recovery.claimStallRetry())
+        assertTrue(PlaybackRecovery().claimStallRetry())
+    }
+
+    @Test fun onlyContinuousLackOfProgressTriggersWatchdog() {
+        val progress = BufferProgress(0L, 0L, 0L, 0L)
+        assertFalse(progress.stalled(19_999L, 0L, 0L, 0L))
+        assertFalse(progress.stalled(20_000L, 0L, 0L, 1L))
+        assertFalse(progress.stalled(39_000L, 0L, 250L, 1L))
+        assertFalse(progress.stalled(58_000L, 100L, 250L, 1L))
+        assertFalse(progress.stalled(77_999L, 100L, 250L, 1L))
+        assertTrue(progress.stalled(78_000L, 100L, 250L, 1L))
+    }
 }

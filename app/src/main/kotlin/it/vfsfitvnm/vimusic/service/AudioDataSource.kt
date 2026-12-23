@@ -53,6 +53,7 @@ internal class AudioDataSource(
     private val downloadedFile: (String) -> File? = SongDownloads::fileFor,
     private val resolve: (String) -> PlayerResponse = { id -> runBlocking { resolveAudio(id) } }
 ) : DataSource {
+    var onAudioRead: (() -> Unit)? = null
     private val listeners = mutableListOf<TransferListener>()
     private var source: DataSource? = null
     private var selected: AudioIdentity? = null
@@ -104,7 +105,7 @@ internal class AudioDataSource(
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-        checkNotNull(source).read(buffer, offset, length)
+        checkNotNull(source).read(buffer, offset, length).also { if (it > 0) onAudioRead?.invoke() }
 
     override fun getUri(): Uri? = source?.uri
     override fun getResponseHeaders(): Map<String, List<String>> = source?.responseHeaders.orEmpty()

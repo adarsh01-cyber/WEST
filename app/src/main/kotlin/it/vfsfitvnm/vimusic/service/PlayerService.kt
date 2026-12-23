@@ -185,6 +185,8 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     private val coroutineScope = CoroutineScope(Dispatchers.IO) + Job()
 
     private var volumeNormalizationJob: Job? = null
+    private val audioReads = java.util.concurrent.atomic.AtomicLong()
+    private var bufferingJob: Job? = null
     private var retryJob: Job? = null
     private var recovery = PlaybackRecovery()
     private var retryPending by mutableStateOf(false)
@@ -334,6 +336,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                 .map { it.code.isNotBlank() }.distinctUntilChanged().collectLatest { inParty ->
                 if (destroyed) return@collectLatest
                 if (inParty) cancelRetry()
+                watchBuffering()
                 updatePartyWakeLock(inParty)
                 refreshStudioDsp(inParty)
                 maybeNormalizeVolume()
@@ -378,6 +381,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
     override fun onDestroy() {
         destroyed = true
+        bufferingJob?.cancel()
         cancelRetry()
         updatePartyWakeLock(false)
         it.vfsfitvnm.vimusic.together.WestTogether.detach()
@@ -530,6 +534,37 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     override fun onPlaybackStateChanged(playbackState: Int) {
         // Also covers manual prepare from the notification, queue or mini-player.
         if (playbackState != Player.STATE_IDLE) cancelRetry()
+    }
+
+    private fun watchBuffering() {
+        bufferingJob?.cancel()
+        bufferingJob = null
+        fun eligible() = !destroyed && !WestTogether.active && player.playWhenReady &&
+            player.playbackState == Player.STATE_BUFFERING && player.playerError == null &&
+            player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+        if (!eligible()) return
+        val item = player.currentMediaItem ?: return
+        val index = player.currentMediaItemIndex
+        val budget = recovery
+        val progress = BufferProgress(android.os.SystemClock.elapsedRealtime(),
+            player.currentPosition, player.bufferedPosition, audioReads.get())
+        bufferingJob = coroutineScope.launch(Dispatchers.Main) {
+            while (true) {
+                delay(1000L)
+                if (!eligible() || recovery !== budget || player.currentMediaItemIndex != index ||
+                    player.currentMediaItem != item) return@launch
+                if (!progress.stalled(android.os.SystemClock.elapsedRealtime(),
+                        player.currentPosition, player.bufferedPosition, audioReads.get())) continue
+                if (!budget.claimStallRetry()) return@launch
+                android.util.Log.w("PlayerService", "Buffering stalled without audio progress, retrying once")
+                // stop retains the timeline and position. Recheck intent after synchronous listeners.
+                player.stop()
+                if (!destroyed && !WestTogether.active && recovery === budget && player.playWhenReady &&
+                    player.currentMediaItemIndex == index && player.currentMediaItem == item &&
+                    player.playerError == null && player.playbackState == Player.STATE_IDLE) player.prepare()
+                return@launch
+            }
+        }
     }
 
     private fun networkAvailable(): Boolean {
@@ -878,6 +913,9 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
     private var pendingSearch: MediaItem? = null
     override fun onEvents(player: Player, events: Player.Events) {
+        if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_POSITION_DISCONTINUITY,
+                Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)) watchBuffering()
         pendingSearch?.let { selected ->
             if(player.currentMediaItem?.mediaId != selected.mediaId || player.playerError!=null) pendingSearch=null
             else if(player.isPlaying) {
@@ -1115,7 +1153,11 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
     private fun createDataSourceFactory(): DataSource.Factory {
         val http = audioHttpFactory()
-        return DataSource.Factory { AudioDataSource(cache, http, { directPlayback }, ::recordStream) }
+        return DataSource.Factory {
+            AudioDataSource(cache, http, { directPlayback }, ::recordStream).apply {
+                onAudioRead = { audioReads.incrementAndGet() }
+            }
+        }
     }
 
     // Called after the transport has opened. Never block a loader on the player looper.
