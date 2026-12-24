@@ -719,12 +719,13 @@ object Converters {
         return value?.let { byteArray ->
             runCatching {
                 val parcel = Parcel.obtain()
-                parcel.unmarshall(byteArray, 0, byteArray.size)
-                parcel.setDataPosition(0)
-                val bundle = parcel.readBundle(MediaItem::class.java.classLoader)
-                parcel.recycle()
-
-                bundle?.let(MediaItem.CREATOR::fromBundle)
+                try {
+                    parcel.unmarshall(byteArray, 0, byteArray.size)
+                    parcel.setDataPosition(0)
+                    parcel.readBundle(MediaItem::class.java.classLoader)?.let { MediaItem.fromBundle(it) }
+                } finally {
+                    parcel.recycle()
+                }
             }.getOrNull()
         }
     }
@@ -733,11 +734,12 @@ object Converters {
     fun mediaItemToByteArray(mediaItem: MediaItem?): ByteArray? {
         return mediaItem?.toBundle()?.let { persistableBundle ->
             val parcel = Parcel.obtain()
-            parcel.writeBundle(persistableBundle)
-            val bytes = parcel.marshall()
-            parcel.recycle()
-
-            bytes
+            try {
+                parcel.writeBundle(persistableBundle)
+                parcel.marshall()
+            } finally {
+                parcel.recycle()
+            }
         }
     }
 }

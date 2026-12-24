@@ -592,4 +592,19 @@ class AudioDataSourceTest {
         assertEquals(PlaybackProblem.TIMEOUT,problem("b"))
         assertEquals(3,calls)
     }
+
+    @Test fun queueMetadataSurvivesMedia3UpgradeWithoutPersistingStreamUrls() {
+        val converter = it.vfsfitvnm.vimusic.Converters
+        val item = androidx.media3.common.MediaItem.Builder()
+            .setMediaId("fixture-song")
+            .setUri("https://audio.invalid/private-stream")
+            .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle("Queue fixture").build())
+            .build()
+        val encoded = checkNotNull(converter.mediaItemToByteArray(item))
+        val restored = checkNotNull(converter.mediaItemFromByteArray(encoded))
+        assertEquals(item.mediaId,restored.mediaId)
+        assertEquals("Queue fixture",restored.mediaMetadata.title.toString())
+        assertNull(restored.localConfiguration)
+        assertNull(converter.mediaItemFromByteArray(null))
+    }
 }

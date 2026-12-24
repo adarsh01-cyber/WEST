@@ -61,6 +61,14 @@ private fun requestPlayer(
     }
 }
 
+// Use the actual device locale when available. Do not force a US catalog for all listeners.
+private fun deviceLocaleFields(): String {
+    val locale = java.util.Locale.getDefault()
+    val language = locale.language.takeIf { it.matches(Regex("[a-z]{2,3}")) } ?: "en"
+    val country = locale.country.takeIf { it.matches(Regex("[A-Z]{2}")) }
+    return "\"hl\": \"$language\"" + (country?.let { ", \"gl\": \"$it\"" } ?: "")
+}
+
 private fun executePlayerRequest(videoId: String, visitorData: String?): PlayerResponse {
     val payload = """
     {
@@ -82,8 +90,7 @@ private fun executePlayerRequest(videoId: String, visitorData: String?): PlayerR
                 "osName": "visionOS",
                 "osVersion": "26.5.23O471",
                 ${visitorData?.let { "\"visitorData\": " + kotlinx.serialization.json.JsonPrimitive(it) + "," }.orEmpty()}
-                "hl": "en",
-                "gl": "US"
+                ${deviceLocaleFields()}
             }
         }
     }
@@ -107,8 +114,7 @@ private fun executeAndroidVrRequest(videoId: String): PlayerResponse {
             "client": {
                 "clientName": "ANDROID_VR",
                 "clientVersion": "1.60.19",
-                "hl": "en",
-                "gl": "US"
+                ${deviceLocaleFields()}
             }
         }
     }
