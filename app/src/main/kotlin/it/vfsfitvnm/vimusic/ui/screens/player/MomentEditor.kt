@@ -7,7 +7,12 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.*
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import it.vfsfitvnm.vimusic.together.WestTogether
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,7 +72,22 @@ internal fun MomentEditor(item: MediaItem, player: Player, close: ()->Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var play by remember { mutableStateOf(true) }
     var tick by remember { mutableStateOf(0) }
-    var attempt by remember { mutableStateOf(0) }
+    val direct = remember(player,item) { player.currentMediaItem?.mediaId==item.mediaId && !WestTogether.active }
+    var widthPx by remember { mutableStateOf(1) }
+    val scroll = rememberScrollableState { dx ->
+        val old = start
+        start = momentScroll(old,dx,widthPx,length,duration)
+        if(start==old) 0f else dx
+    }
+    val dragging = scroll.isScrollInProgress
+    var preparing by remember { mutableStateOf(false) }
+    var retry by remember { mutableStateOf(0) }
+    var previewFailed by remember(start) { mutableStateOf(false) }
+    val live = remember(start) { FloatArray(72) }
+    var pulse by remember(start) { mutableStateOf(0) }
+    var fraction by remember(start) { mutableStateOf(0f) }
+    val history = remember(duration) { FloatArray((duration/200).coerceIn(1,108000).toInt()+1) }
+    var requested by remember { mutableStateOf<Long?>(null) }
     fun notice(s: String) = Toast.makeText(context,s,Toast.LENGTH_SHORT).show()
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
         val file = result
@@ -84,13 +104,19 @@ internal fun MomentEditor(item: MediaItem, player: Player, close: ()->Unit) {
         }
     }
     DisposableEffect(player,view) {
-        val resume = player.isPlaying
-        if(resume) player.pause()
+        val resume = player.playWhenReady
+        if(!direct && resume && !WestTogether.active) player.pause()
         val listener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { focused=it }
         view.viewTreeObserver.addOnWindowFocusChangeListener(listener)
         onDispose {
             if(view.viewTreeObserver.isAlive) view.viewTreeObserver.removeOnWindowFocusChangeListener(listener)
-            if(resume && focused && player.currentMediaItem?.mediaId==item.mediaId) player.play()
+            if(!WestTogether.active && player.currentMediaItem?.mediaId==item.mediaId) {
+                if(direct) {
+                    player.pause()
+                    player.seekTo(position)
+                }
+                if(resume && focused) player.play()
+            }
         }
     }
     LaunchedEffect(item,style) {
@@ -100,26 +126,84 @@ internal fun MomentEditor(item: MediaItem, player: Player, close: ()->Unit) {
             ImmersivePoster.draw(context,item,art,style,false)
         }
     }
-    val sound = remember(item,start,attempt,binder) { mutableStateOf<Pair<ShortArray,Int>?>(null) }
-    var levels by remember(start,attempt) { mutableStateOf(floatArrayOf(0f)) }
-    LaunchedEffect(item,start,attempt,binder) {
-        error = null
-        tick = 0
-        delay(120)
-        try {
-            val cache = checkNotNull(binder).cache
-            val prepared = withContext(Dispatchers.IO) {
-                val audio = MomentAudio.window(context,item,cache,start)
-                try {
-                    val offset = if(android.os.Build.VERSION.SDK_INT<23 && audio.duration>15000) start else 0L
-                    val pcm = audio.clip(offset)
-                    Triple(pcm,audio.rate,MomentVideo.meter(pcm,audio.rate))
-                } finally { audio.file.delete() }
+    val sound = remember(item,start,binder) { mutableStateOf<Pair<ShortArray,Int>?>(null) }
+    var levels by remember(start) { mutableStateOf(floatArrayOf(0f)) }
+    val clip = sound.value
+    val playing = play && focused && progress<0 && result==null && !dragging && !preparing
+    val usePlayer = direct && !WestTogether.active && clip==null
+    // Stream directly from the already prepared player. Scrubbing only seeks on release.
+    DisposableEffect(player,usePlayer) {
+        if(usePlayer) binder?.subscribeStudioMeter()
+        onDispose {
+            if(usePlayer) {
+                binder?.unsubscribeStudioMeter()
+                if(!WestTogether.active && player.currentMediaItem?.mediaId==item.mediaId) player.pause()
             }
-            levels=prepared.third
-            sound.value=prepared.first to prepared.second
+        }
+    }
+    LaunchedEffect(usePlayer,playing,start,length,retry) {
+        if(!usePlayer || player.currentMediaItem?.mediaId!=item.mediaId) return@LaunchedEffect
+        if(!playing) {
+            player.pause()
+            return@LaunchedEffect
+        }
+        if(requested!=start || player.currentPosition !in start until start+length) {
+            if(kotlin.math.abs(player.currentPosition-start)>120) player.seekTo(start)
+            requested=start
+        }
+        if(player.playerError!=null || player.playbackState==Player.STATE_IDLE) player.prepare()
+        player.play()
+        var previous: FloatArray? = null
+        while(player.currentMediaItem?.mediaId==item.mediaId && !WestTogether.active) {
+            if(player.playerError!=null) {
+                previewFailed=true
+                break
+            }
+            val pos=player.currentPosition
+            if(pos>=start+length-(if(start+length>=duration) 100L else 15L) || player.playbackState==Player.STATE_ENDED) {
+                player.seekTo(start)
+                player.play()
+            }
+            fraction=((pos-start).toFloat()/length).coerceIn(0f,1f)
+            val samples=binder?.studioMeterSnapshot()
+            if(player.isPlaying && samples!=null && samples.isNotEmpty() && previous!==samples) {
+                previous=samples
+                live.copyInto(live,0,3)
+                for(i in 0..2) {
+                    var sum=0f
+                    val a=i*samples.size/3
+                    val b=(i+1)*samples.size/3
+                    for(j in a until b) sum+=samples[j]
+                    live[69+i]=kotlin.math.sqrt((sum/maxOf(1,b-a)).coerceIn(0f,1f))
+                }
+                val bucket=(pos/200).toInt().coerceIn(0,history.lastIndex)
+                history[bucket]=maxOf(history[bucket],live[71])
+                pulse++
+            }
+            delay(25)
+        }
+    }
+    suspend fun readSelection(at: Long, full: Boolean): Pair<ShortArray,Int> {
+        val cache=checkNotNull(binder).cache
+        return withContext(Dispatchers.IO) {
+            val audio=if(full) MomentAudio.load(context,item,cache) else MomentAudio.window(context,item,cache,at)
+            try {
+                val from=if(full || audio.duration>15000) at else 0L
+                check(audio.duration-from>=length-250L)
+                audio.clip(from) to audio.rate
+            } finally { audio.file.delete() }
+        }
+    }
+    // Keep a separate preview for sessions where seeking the shared queue would affect others.
+    LaunchedEffect(item,start,dragging,binder,retry,usePlayer) {
+        if(usePlayer || dragging || sound.value!=null || binder==null || preparing) return@LaunchedEffect
+        delay(150)
+        try {
+            val selected=readSelection(start,false)
+            levels=MomentVideo.meter(selected.first,selected.second)
+            sound.value=selected
         } catch(e: CancellationException) { throw e }
-        catch(_: Exception) { error="Clip unavailable" }
+        catch(_: Exception) { previewFailed=true }
     }
     LaunchedEffect(scanning) {
         if(!scanning) return@LaunchedEffect
@@ -131,13 +215,11 @@ internal fun MomentEditor(item: MediaItem, player: Player, close: ()->Unit) {
             }
             highlight=analysis.first
             overview=analysis.second
-            if(progress<0 && result==null) start=minOf(analysis.first,last)
+            if(!preparing && progress<0 && result==null) start=minOf(analysis.first,last)
         } catch(e: CancellationException) { throw e }
         catch(_: Exception) { notice("Highlight unavailable") }
         finally { scanning=false }
     }
-    val clip = sound.value
-    val playing = play && focused && progress<0 && result==null
     LaunchedEffect(clip,playing) {
         if(clip==null) return@LaunchedEffect
         tick = 0
@@ -152,6 +234,7 @@ internal fun MomentEditor(item: MediaItem, player: Player, close: ()->Unit) {
                 track.play()
                 while(true) {
                     tick = (track.playbackHeadPosition.toLong()*60/rate).toInt().coerceAtLeast(0)%levels.size
+                    fraction=tick.toFloat()/levels.size
                     delay(33)
                 }
             } finally { track.release() }
@@ -164,7 +247,9 @@ internal fun MomentEditor(item: MediaItem, player: Player, close: ()->Unit) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
             MomentButton(if(file==null) "Close" else "Edit") { if(file==null) close() else result=null }
             BasicText("WEST Moments",style=TextStyle(color=Color.White,fontSize=17.sp,fontWeight=FontWeight.Bold))
-            if(file==null && progress<0) MomentButton(if(play) "Pause" else "Play") { play=!play }
+            if(file==null && progress<0 && !preparing) MomentButton(if(previewFailed) "Retry" else if(play) "Pause" else "Play") {
+                if(previewFailed) { previewFailed=false; retry++; play=true } else play=!play
+            }
         }
         Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
             picture?.let { bitmap ->
@@ -174,7 +259,9 @@ internal fun MomentEditor(item: MediaItem, player: Player, close: ()->Unit) {
                         val mid = size.height*1368/1920
                         for(i in 0..71) {
                             val x = size.width*(203f+9.5f*i)/1080
-                            val h = size.width*(.003f+.044f*levels[(tick+i-71+levels.size*4)%levels.size])
+                            val level=if(clip==null) { if(pulse==0) 0f else live[i] }
+                                else levels[(tick+i-71+levels.size*4)%levels.size]
+                            val h = size.width*(.003f+.044f*level)
                             drawLine((if(style==1) Color.White else Color(0xff251e1a)).copy(alpha=(230-i)/255f),
                                 Offset(x,mid-h),Offset(x,mid+h),size.width*.005f,StrokeCap.Round)
                         }
@@ -185,6 +272,7 @@ internal fun MomentEditor(item: MediaItem, player: Player, close: ()->Unit) {
         Column(Modifier.heightIn(max=280.dp).verticalScroll(rememberScrollState()),
             horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)) {
             when {
+                preparing -> BasicText(error ?: "Preparing selected audio…",style=TextStyle(color=Color.White))
                 progress>=0 -> BasicText("Rendering video  $progress%",style=TextStyle(color=Color.White))
                 file!=null -> {
                     MomentButton("Instagram Story",true) {
@@ -205,28 +293,43 @@ internal fun MomentEditor(item: MediaItem, player: Player, close: ()->Unit) {
                     }
                     BasicText(stamp(start)+"  –  "+stamp(start+length)+"    /    "+stamp(duration),
                         style=TextStyle(color=Color.White,fontSize=14.sp))
-                    fun seek(f: Float) { start=(duration*f-length/2).toLong().coerceIn(0,last) }
-                    Canvas(Modifier.fillMaxWidth().height(52.dp)
-                        .pointerInput(duration) { detectTapGestures { seek(it.x/size.width) } }
-                        .pointerInput(duration) { detectDragGestures { change,_ -> change.consume(); seek(change.position.x/size.width) } }) {
-                        val left = start*size.width/duration
-                        val width = length*size.width/duration
-                        drawRoundRect(Color(0xffad2448),Offset(left,0f),Size(width,size.height),CornerRadius(7f))
-                        for(i in 0 until 120) {
-                            val x = size.width*(i+.5f)/120
-                            val all = overview
-                            val level = when {
-                                all!=null -> all[i*all.size/120]
-                                x in left..left+width && clip!=null ->
-                                    levels[((x-left)/width*levels.size).toInt().coerceIn(0,levels.lastIndex)]
-                                else -> if(i%5==0) .34f else .12f
+                    Canvas(Modifier.fillMaxWidth().height(58.dp)
+                        .semantics { contentDescription="Scroll clip waveform" }
+                        .onSizeChanged { widthPx=maxOf(1,it.width) }
+                        .scrollable(scroll,Orientation.Horizontal)
+                        .pointerInput(duration) { detectTapGestures {
+                            start=momentScroll(start,size.width/2f-it.x,size.width,length,duration)
+                        } }) {
+                        val width=size.width*.40f
+                        val left=(size.width-width)/2f
+                        val inset=2.dp.toPx()
+                        val box=Size(width,size.height-2*inset)
+                        drawRoundRect(Color(0x553f1427),Offset(left,inset),box,CornerRadius(9.dp.toPx()))
+                        val step=length/75f
+                        val first=kotlin.math.floor(start/step).toInt()-58
+                        val all=overview
+                        val rememberedPeaks=history
+                        for(i in first..first+192) {
+                            val time=i*step
+                            if(time<0 || time>duration) continue
+                            val x=left+(time-start)*width/length
+                            if(x<0 || x>size.width) continue
+                            val selected=x in left..left+width
+                            val known=if(pulse>0 || !selected) rememberedPeaks[(time/200).toInt().coerceIn(0,history.lastIndex)] else 0f
+                            val level=when {
+                                all!=null -> all[(time/duration*all.size).toInt().coerceIn(0,all.lastIndex)]
+                                selected && clip!=null -> levels[((x-left)/width*levels.size).toInt().coerceIn(0,levels.lastIndex)]
+                                known>0f -> known
+                                else -> if(i%5==0) .28f else .10f
                             }
-                            val h = size.height*(.04f+.39f*level)
-                            drawLine(if(x in left..left+width) Color.White else Color.Gray,
-                                Offset(x,center.y-h),Offset(x,center.y+h),size.width/190,StrokeCap.Round)
+                            val h=size.height*(.045f+.34f*level)
+                            drawLine(if(selected) Color.White else Color(0xff88858d),
+                                Offset(x,center.y-h),Offset(x,center.y+h),size.width/285,StrokeCap.Round)
                         }
-                        val cursor = left+width*tick/levels.size
-                        drawLine(Color.White,Offset(cursor,0f),Offset(cursor,size.height),3f)
+                        drawRoundRect(Color(0xffff3863),Offset(left,inset),box,CornerRadius(9.dp.toPx()),
+                            style=Stroke(2.dp.toPx()))
+                        val cursor=left+width*fraction
+                        drawLine(Color(0xffff3863),Offset(cursor,0f),Offset(cursor,size.height),2.dp.toPx())
                     }
                     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                         MomentButton("−0.5s") { start=maxOf(0L,start-500) }
@@ -237,24 +340,37 @@ internal fun MomentEditor(item: MediaItem, player: Player, close: ()->Unit) {
                         }
                         MomentButton("+0.5s") { start=minOf(last,start+500) }
                     }
-                    MomentButton(when {
-                        error!=null -> "Clip unavailable · Retry"
-                        clip==null -> "Loading clip…"
-                        picture==null -> "Loading artwork…"
-                        else -> "Create video"
-                    },clip!=null && picture!=null) {
-                        if(error!=null) attempt++
-                        val bitmap = picture
-                        if(bitmap!=null && progress<0 && clip!=null) {
-                            progress=0
+                    MomentButton(if(picture==null) "Loading artwork…" else "Create video",picture!=null) {
+                        val bitmap=picture
+                        if(bitmap!=null && progress<0 && !preparing && !dragging) {
+                            val at=start
+                            val selectedStyle=style
+                            scanning=false
+                            preparing=true
+                            error=null
                             scope.launch {
                                 try {
+                                    val selected=clip ?: try {
+                                        readSelection(at,false)
+                                    } catch(e: CancellationException) { throw e }
+                                    catch(_: Exception) {
+                                        error="Trying saved or full audio…"
+                                        readSelection(at,true)
+                                    }
+                                    ensureActive()
+                                    if(start!=at) return@launch
+                                    levels=MomentVideo.meter(selected.first,selected.second)
+                                    sound.value=selected
+                                    progress=0
+                                    preparing=false
                                     result=withContext(Dispatchers.Default) {
-                                        MomentVideo.render(context,bitmap,style==1,clip.first,clip.second) { progress=it }
+                                        MomentVideo.render(context,bitmap,selectedStyle==1,selected.first,selected.second) { progress=it }
                                     }
                                 } catch(e: CancellationException) { throw e }
-                                catch(_: Exception) { notice("Could not render video on this device") }
-                                finally { progress=-1 }
+                                catch(_: Exception) {
+                                    notice(if(preparing) "Audio unavailable for export. Try downloading this track." else "Could not render video")
+                                }
+                                finally { preparing=false; progress=-1 }
                             }
                         }
                     }
@@ -262,4 +378,9 @@ internal fun MomentEditor(item: MediaItem, player: Player, close: ()->Unit) {
             }
         }
     }
+}
+
+internal fun momentScroll(start: Long, dx: Float, pixels: Int, length: Long, duration: Long): Long {
+    val movement=dx.toDouble()*length/(pixels.coerceAtLeast(1)*.40)
+    return (start-movement).toLong().coerceIn(0L,maxOf(0L,duration-length))
 }

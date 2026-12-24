@@ -138,6 +138,8 @@ class ImmersiveLaunchTest {
                     tap("Create story")
                     find("Classic")
                     find("Last 15s")
+                    find("Scroll clip waveform", artwork=true)
+                    find("Create video")
                     tap("Midnight")
                     tap("Close")
                     find("Save poster")
@@ -214,6 +216,59 @@ class ImmersiveLaunchTest {
                 check(audio.duration in 14990L..15000L) { "Duration "+audio.duration }
                 check(audio.levels.average()>.85)
                 check(total<size/2) { "Read "+total }
+            }
+        } finally { file.delete() }
+    }
+
+    @Test fun fixedStoryWindowFollowsHorizontalMovement() {
+        check(momentScroll(327600,-400f,1000,15000,436700)==342600L)
+        check(momentScroll(327600,400f,1000,15000,436700)==312600L)
+        check(momentScroll(100,400f,1000,15000,436700)==0L)
+        check(momentScroll(421600,-400f,1000,15000,436700)==421700L)
+        check(momentScroll(0,-400f,1000,4000,4000)==0L)
+    }
+
+    @Test fun previewPlaysWithoutExportCacheAndRestoresPosition() {
+        val file=File(instrumentation.targetContext.cacheDir,"preview.wav")
+        val size=16000*30*2
+        val data=java.nio.ByteBuffer.allocate(size+44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        data.put("RIFF".toByteArray()).putInt(size+36).put("WAVEfmt ".toByteArray()).putInt(16)
+        data.putShort(1).putShort(1).putInt(16000).putInt(32000).putShort(2).putShort(16)
+        data.put("data".toByteArray()).putInt(size)
+        file.writeBytes(data.array())
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var player: ExoPlayer
+                val item=MediaItem.Builder().setUri(Uri.fromFile(file)).setMediaId("moments-fixture").build()
+                scenario.onActivity { a ->
+                    player=ExoPlayer.Builder(a).build()
+                    player.volume=0f
+                    player.setMediaItem(item,4000L)
+                    player.prepare()
+                    a.setContent {
+                        DisposableEffect(player) { onDispose { player.release() } }
+                        val open=remember { mutableStateOf(true) }
+                        if(open.value) MomentEditor(item,player) { open.value=false }
+                        else BasicText("Preview closed")
+                    }
+                }
+                find("Create video")
+                fun waitForPosition(ms: Long) {
+                    val until=SystemClock.elapsedRealtime()+8000
+                    while(SystemClock.elapsedRealtime()<until) {
+                        var playing=false
+                        scenario.onActivity { playing=player.isPlaying && player.currentPosition>=ms }
+                        if(playing) return
+                        SystemClock.sleep(80)
+                    }
+                    error("No streaming preview")
+                }
+                waitForPosition(4100)
+                tap("+0.5s")
+                waitForPosition(4520)
+                tap("Close")
+                find("Preview closed")
+                scenario.onActivity { check(!player.playWhenReady && player.currentPosition in 3900L..4100L) }
             }
         } finally { file.delete() }
     }
