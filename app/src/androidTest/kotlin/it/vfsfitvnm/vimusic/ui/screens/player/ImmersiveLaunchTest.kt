@@ -24,14 +24,15 @@ class ImmersiveLaunchTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val automation = instrumentation.uiAutomation
 
-    private fun find(label: String): AccessibilityNodeInfo {
+    private fun find(label: String, artwork: Boolean = false): AccessibilityNodeInfo {
         val limit = SystemClock.elapsedRealtime() + 15000
         while (SystemClock.elapsedRealtime() < limit) {
             val pending = java.util.ArrayDeque<AccessibilityNodeInfo>()
             automation.rootInActiveWindow?.let { pending.add(it) }
             while (pending.isNotEmpty()) {
                 val node = pending.removeFirst()
-                if (node.text?.toString() == label || node.contentDescription?.toString() == label) return node
+                if (node.contentDescription?.toString() == label ||
+                    (!artwork && node.text?.toString() == label)) return node
                 for (i in 0 until node.childCount) node.getChild(i)?.let { pending.add(it) }
             }
             SystemClock.sleep(100)
@@ -39,8 +40,8 @@ class ImmersiveLaunchTest {
         error("Missing $label")
     }
 
-    private fun tap(label: String) {
-        var node: AccessibilityNodeInfo? = find(label)
+    private fun tap(label: String, artwork: Boolean = false) {
+        var node: AccessibilityNodeInfo? = find(label, artwork)
         while (node != null) {
             if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
             node = node.parent
@@ -81,11 +82,12 @@ class ImmersiveLaunchTest {
                             }
                         }
                     }
-                    find("Fixture")
+                    find("Fixture", artwork = true)
                     SystemClock.sleep(600)
-                    tap("Fixture")
+                    tap("Fixture", artwork = true)
                     tap("Hide")
-                    tap("Fixture")
+                    instrumentation.waitForIdleSync()
+                    tap("Fixture", artwork = true)
                     tap("Close")
                 }
             }
