@@ -153,106 +153,106 @@ internal fun ImmersivePlayerDialog(
                         }
                     }
                 }
-                return@Dialog
-            }
-            Box(Modifier.fillMaxSize().background(palette.background0.copy(alpha = 0.94f)))
-            Column(
-                modifier = Modifier.fillMaxSize().systemBarsPadding().padding(16.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween) {
-                    SecondaryTextButton("Close", onClick = onDismiss)
-                    BasicText("WEST", style = typography.s.semiBold)
-                    SecondaryTextButton("Hide", onClick = {
-                        showLyrics = false
-                        showControls = false
-                    })
-                }
-                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Crossfade(targetState = mediaItem,
-                        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 300)) { displayedItem ->
-                        val displayedArtwork = immersiveArtworkRequest(displayedItem, artworkSize)
-                        Box(
-                            Modifier.aspectRatio(1f)
-                                .clip(RoundedCornerShape(20.dp))
-                                .clickable { if (showLyrics) showLyrics = false else showControls = !showControls }
-                        ) {
-                            AsyncImage(
-                                model = displayedArtwork, contentDescription = "Current album artwork",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            Lyrics(
-                                mediaId = displayedItem.mediaId,
-                                isDisplayed = showLyrics,
-                                onDismiss = { showLyrics = false },
-                                size = 300.dp,
-                                mediaMetadataProvider = { displayedItem.mediaMetadata },
-                                durationProvider = {
-                                    if (player.currentMediaItem?.mediaId == displayedItem.mediaId)
-                                        player.duration else C.TIME_UNSET
-                                },
-                                ensureSongInserted = { Database.insert(displayedItem) }
-                            )
-                        }
-                    }
-                }
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    BasicText(
-                        mediaItem.mediaMetadata.title?.toString().orEmpty(),
-                        style = typography.l.semiBold, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    BasicText(
-                        mediaItem.mediaMetadata.artist?.toString().orEmpty(),
-                        style = typography.s.secondary, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (duration > 0L && duration != C.TIME_UNSET) {
-                        SeekBar(
-                            value = scrubbingPosition ?: position,
-                            minimumValue = 0L,
-                            maximumValue = duration,
-                            onDragStart = { scrubbingPosition = it.coerceIn(0L, duration) },
-                            onDrag = { delta -> scrubbingPosition = ((scrubbingPosition ?: position) + delta).coerceIn(0L, duration) },
-                            onDragEnd = {
-                                scrubbingPosition?.let(player::seekTo)
-                                scrubbingPosition = null
-                            },
-                            color = palette.accent,
-                            backgroundColor = palette.background2,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(8.dp)
-                        )
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            BasicText(formatAsDuration(scrubbingPosition ?: position), style = typography.xs.secondary)
-                            BasicText(formatAsDuration(duration), style = typography.xs.secondary)
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(36.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = player::forceSeekToPrevious,
-                            icon = R.drawable.play_skip_back, color = palette.text,
-                            modifier = Modifier.size(30.dp), description = "Previous track")
-                        IconButton(onClick = {
-                            if (playing) player.pause() else {
-                                if (player.playbackState == Player.STATE_IDLE) player.prepare()
-                                player.play()
-                            }
-                        }, icon = if (playing) R.drawable.pause else R.drawable.play,
-                            color = palette.text, modifier = Modifier.size(42.dp),
-                            description = if (playing) "Pause" else "Play")
-                        IconButton(onClick = { binder?.skipToNextOrDiscover() ?: player.forceSeekToNext() },
-                            icon = R.drawable.play_skip_forward, color = palette.text,
-                            modifier = Modifier.size(30.dp), description = "Next track")
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SecondaryTextButton(if (showLyrics) "Hide lyrics" else "Lyrics", onClick = {
-                            showLyrics = !showLyrics
+            } else {
+                Box(Modifier.fillMaxSize().background(palette.background0.copy(alpha = 0.94f)))
+                Column(
+                    modifier = Modifier.fillMaxSize().systemBarsPadding().padding(16.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween) {
+                        SecondaryTextButton("Close", onClick = onDismiss)
+                        BasicText("WEST", style = typography.s.semiBold)
+                        SecondaryTextButton("Hide", onClick = {
+                            showLyrics = false
+                            showControls = false
                         })
+                    }
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        Crossfade(targetState = mediaItem,
+                            animationSpec = tween(durationMillis = if (reducedMotion) 0 else 300)) { displayedItem ->
+                            val displayedArtwork = immersiveArtworkRequest(displayedItem, artworkSize)
+                            Box(
+                                Modifier.aspectRatio(1f)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .clickable { if (showLyrics) showLyrics = false else showControls = !showControls }
+                            ) {
+                                AsyncImage(
+                                    model = displayedArtwork, contentDescription = "Current album artwork",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Lyrics(
+                                    mediaId = displayedItem.mediaId,
+                                    isDisplayed = showLyrics,
+                                    onDismiss = { showLyrics = false },
+                                    size = 300.dp,
+                                    mediaMetadataProvider = { displayedItem.mediaMetadata },
+                                    durationProvider = {
+                                        if (player.currentMediaItem?.mediaId == displayedItem.mediaId)
+                                            player.duration else C.TIME_UNSET
+                                    },
+                                    ensureSongInserted = { Database.insert(displayedItem) }
+                                )
+                            }
+                        }
+                    }
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        BasicText(
+                            mediaItem.mediaMetadata.title?.toString().orEmpty(),
+                            style = typography.l.semiBold, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        BasicText(
+                            mediaItem.mediaMetadata.artist?.toString().orEmpty(),
+                            style = typography.s.secondary, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (duration > 0L && duration != C.TIME_UNSET) {
+                            SeekBar(
+                                value = scrubbingPosition ?: position,
+                                minimumValue = 0L,
+                                maximumValue = duration,
+                                onDragStart = { scrubbingPosition = it.coerceIn(0L, duration) },
+                                onDrag = { delta -> scrubbingPosition = ((scrubbingPosition ?: position) + delta).coerceIn(0L, duration) },
+                                onDragEnd = {
+                                    scrubbingPosition?.let(player::seekTo)
+                                    scrubbingPosition = null
+                                },
+                                color = palette.accent,
+                                backgroundColor = palette.background2,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                BasicText(formatAsDuration(scrubbingPosition ?: position), style = typography.xs.secondary)
+                                BasicText(formatAsDuration(duration), style = typography.xs.secondary)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(36.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = player::forceSeekToPrevious,
+                                icon = R.drawable.play_skip_back, color = palette.text,
+                                modifier = Modifier.size(30.dp), description = "Previous track")
+                            IconButton(onClick = {
+                                if (playing) player.pause() else {
+                                    if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                                    player.play()
+                                }
+                            }, icon = if (playing) R.drawable.pause else R.drawable.play,
+                                color = palette.text, modifier = Modifier.size(42.dp),
+                                description = if (playing) "Pause" else "Play")
+                            IconButton(onClick = { binder?.skipToNextOrDiscover() ?: player.forceSeekToNext() },
+                                icon = R.drawable.play_skip_forward, color = palette.text,
+                                modifier = Modifier.size(30.dp), description = "Next track")
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SecondaryTextButton(if (showLyrics) "Hide lyrics" else "Lyrics", onClick = {
+                                showLyrics = !showLyrics
+                            })
+                        }
                     }
                 }
             }
