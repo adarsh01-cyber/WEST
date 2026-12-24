@@ -3,7 +3,7 @@ package it.vfsfitvnm.vimusic.audio
 import android.content.SharedPreferences
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
-import androidx.media3.exoplayer.audio.BaseAudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicInteger
 import android.os.SystemClock

@@ -1,7 +1,7 @@
 name: WEST Signed Release Test APK
 on:
   push:
-    branches: [west-v060-release-test]
+    branches: [west-v060-release-test, west-v060-modern-playback]
   workflow_dispatch:
 permissions:
   contents: read
@@ -50,14 +50,14 @@ jobs:
           test -n "$apk"
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs "$apk"
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" > dist/APK_BADGING.txt
-          grep -q "^package: name='it.vfsfitvnm.vimusic.streamtest'" dist/APK_BADGING.txt
+          grep -q "^package: name='it.vfsfitvnm.vimusic.modernqa'" dist/APK_BADGING.txt
           version=$(sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" dist/APK_BADGING.txt)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test "$version" = "0.6.0"
           grep -q "versionCode='48'" dist/APK_BADGING.txt
           if grep -q "^application-debuggable" dist/APK_BADGING.txt; then exit 1; fi
-          cp "$apk" "dist/WEST-v${version}-stream-test.apk"
-          (cd dist && sha256sum "WEST-v${version}-stream-test.apk" > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          cp "$apk" "dist/WEST-v${version}-modern-test.apk"
+          (cd dist && sha256sum "WEST-v${version}-modern-test.apk" > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
       - name: Upload signed APK
         uses: actions/upload-artifact@v4
         with:
