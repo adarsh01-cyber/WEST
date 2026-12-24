@@ -168,6 +168,8 @@ internal class AudioDataSource(
     private val downloadedFile: (String) -> File? = SongDownloads::fileFor,
     private val resolve: (String) -> PlayerResponse = { id -> runBlocking { resolveAudio(id) } }
 ) : DataSource {
+    // A paused player may own an unwritten cache span while Moments is open.
+    var waitForCache = true
     var onAudioRead: (() -> Unit)? = null
     private val listeners = mutableListOf<TransferListener>()
     private var source: DataSource? = null
@@ -203,7 +205,7 @@ internal class AudioDataSource(
         } else {
             CacheDataSource.Factory()
                 .setCache(cache)
-                .setFlags(CacheDataSource.FLAG_BLOCK_ON_CACHE)
+                .setFlags(if (waitForCache) CacheDataSource.FLAG_BLOCK_ON_CACHE else 0)
                 .setUpstreamDataSourceFactory { Stream(id, null) }
                 .createDataSource()
         }

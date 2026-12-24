@@ -135,7 +135,12 @@ class ImmersiveLaunchTest {
                     find("WEST logo", artwork = true)
                     tap("Fixture", artwork = true)
                     find("Save poster")
-                    find("Create story")
+                    tap("Create story")
+                    find("Classic")
+                    find("Last 15s")
+                    tap("Midnight")
+                    tap("Close")
+                    find("Save poster")
                     tap("Close")
                     tap("Reopen")
                     find("Fixture", artwork = true)
@@ -183,5 +188,33 @@ class ImmersiveLaunchTest {
                 FloatArray(3000) { if(it>=1500) 1f else 0f },rate*30)
             check(longSong.suggestion()==15000L)
         } finally { extractor.release(); movie.delete(); pcm.delete() }
+    }
+
+    @Test fun seekPreviewReadsOnlyPartOfLongTrack() = kotlinx.coroutines.runBlocking {
+        if(android.os.Build.VERSION.SDK_INT<23) return@runBlocking
+        val rate=16000
+        val size=rate*120*2
+        val wav=java.nio.ByteBuffer.allocate(size+44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        wav.put("RIFF".toByteArray()).putInt(size+36).put("WAVEfmt ".toByteArray()).putInt(16)
+        wav.putShort(1).putShort(1).putInt(rate).putInt(rate*2).putShort(2).putShort(16)
+        wav.put("data".toByteArray()).putInt(size)
+        wav.position(44+rate*2*70)
+        repeat(rate*15) { wav.putShort((10000*kotlin.math.sin(it*0.2)).toInt().toShort()) }
+        var total=0
+        val memory=androidx.media3.datasource.ByteArrayDataSource(wav.array())
+        val counting=object: androidx.media3.datasource.DataSource by memory {
+            override fun read(buffer: ByteArray,offset: Int,length: Int): Int =
+                memory.read(buffer,offset,length).also { if(it>0) total+=it }
+        }
+        val file=File(instrumentation.targetContext.cacheDir,"window.pcm")
+        try {
+            it.vfsfitvnm.vimusic.sharing.MomentBytes(counting,"fixture",wav.capacity().toLong(),
+                checkNotNull(coroutineContext[kotlinx.coroutines.Job])).use { source ->
+                val audio=it.vfsfitvnm.vimusic.sharing.MomentAudio.extract(file,70000L) { it.setDataSource(source) }
+                check(audio.duration in 14990L..15000L) { "Duration "+audio.duration }
+                check(audio.levels.average()>.85)
+                check(total<size/2) { "Read "+total }
+            }
+        } finally { file.delete() }
     }
 }
