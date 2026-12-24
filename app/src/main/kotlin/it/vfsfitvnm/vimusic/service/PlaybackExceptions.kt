@@ -17,12 +17,14 @@ import javax.net.ssl.SSLException
 // Expected load failures are IOExceptions, not unexpected loader crashes.
 internal class PlayableFormatNotFoundException : IOException()
 internal class UnplayableException : IOException()
+internal class OfflineOnlyException : IOException()
 internal class LoginRequiredException : IOException()
 internal class VideoIdMismatchException : IOException()
 internal class ExpiredStreamException : IOException()
 internal class IncompatibleCacheException : IOException()
 
 internal enum class PlaybackProblem(val description: String) {
+    OFFLINE_ONLY("Offline only. Choose a saved song or turn off Offline only in Storage."),
     CONNECTION("Can't reach the music service. Check your connection."),
     TIMEOUT("The connection timed out."),
     SERVER("The music service is temporarily unavailable."),
@@ -65,6 +67,7 @@ internal fun playbackFailure(error: Throwable, code: Int): PlaybackFailure {
     for (cause in generateSequence(error) { it.cause }.take(16)) {
         val problem = when (cause) {
             is HttpDataSource.InvalidResponseCodeException -> return httpFailure(cause.responseCode, true)
+            is OfflineOnlyException -> PlaybackProblem.OFFLINE_ONLY
             is PlayerHttpException -> return httpFailure(cause.status, false)
             is InvalidPlayerResponseException -> PlaybackProblem.RESPONSE
             is UnplayableException -> PlaybackProblem.UNAVAILABLE

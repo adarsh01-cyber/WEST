@@ -1,6 +1,9 @@
 package it.vfsfitvnm.vimusic.service
 
 import android.content.Context
+import it.vfsfitvnm.vimusic.utils.preferences
+import it.vfsfitvnm.vimusic.utils.asMediaItem
+import org.json.JSONObject
 import android.widget.Toast
 import androidx.media3.common.MediaItem
 import androidx.media3.datasource.DataSpec
@@ -35,10 +38,93 @@ internal object SongDownloads {
     private lateinit var indexed: Job
     private lateinit var app: Context
 
+    private val offline = MutableStateFlow(false)
+    val offlineOnly: StateFlow<Boolean> = offline
+    private val watched = MutableStateFlow<Set<Long>>(emptySet())
+    val autoPlaylists: StateFlow<Set<Long>> = watched
+    private val observers = mutableMapOf<Long, Job>()
+    private val prefs get() = app.preferences
+
     fun initialize(context: Context, directory: File) {
         app = context.applicationContext
         store = SongDownloadStore(directory)
+        offline.value = prefs.getBoolean("offlinePlaybackOnly", false)
         indexed = scope.launch { files.value = store.restore() }
+        scope.launch {
+            indexed.join()
+            val ids = prefs.getStringSet("autoPlaylists", emptySet()).orEmpty()
+            ids.mapNotNull { it.toLongOrNull() }.forEach { watch(it, true) }
+            prefs.all.filterKeys { it.startsWith("transfer:") }.forEach { (key, value) ->
+                val id = key.removePrefix("transfer:")
+                val item = runCatching {
+                    val data = JSONObject(value as String)
+                    val metadata = androidx.media3.common.MediaMetadata.Builder()
+                        .setTitle(data.getString("name")).setArtist(data.optString("artist"))
+                        .setArtworkUri(data.optString("art").takeIf { it.isNotEmpty() }?.let { android.net.Uri.parse(it) })
+                        .setExtras(android.os.Bundle().apply { putString("durationText", data.optString("duration")) })
+                    MediaItem.Builder().setMediaId(id).setMediaMetadata(metadata.build()).build()
+                }.getOrNull()
+                if (item != null && id !in files.value) start(item)
+                else prefs.edit().remove(key).apply()
+            }
+        }
+    }
+
+    fun setOffline(enabled: Boolean) {
+        offline.value = enabled
+        prefs.edit().putBoolean("offlinePlaybackOnly", enabled).apply()
+    }
+
+    @Synchronized
+    fun watch(id: Long, enabled: Boolean) {
+        observers.remove(id)?.cancel()
+        watched.value = if (enabled) watched.value + id else watched.value - id
+        prefs.edit().putStringSet("autoPlaylists", watched.value.map { it.toString() }.toSet()).apply()
+        val key = "playlistMembers:$id"
+        if (!enabled) {
+            prefs.edit().remove(key).apply()
+            return
+        }
+        observers[id] = scope.launch {
+            indexed.join()
+            Database.playlistWithSongs(id).collect { list ->
+                if (list == null) {
+                    watch(id, false)
+                } else {
+                    val previous = prefs.getStringSet(key, emptySet()).orEmpty()
+                    val current = list.songs.map { it.id }.toSet()
+                    list.songs.filter { it.id !in previous }.forEach {
+                        ensureActive()
+                        start(it.asMediaItem)
+                    }
+                    ensureActive()
+                    prefs.edit().putStringSet(key, current).apply()
+                }
+            }
+        }
+    }
+
+    fun cleanup(cache: Cache?, playing: String?) {
+        scope.launch {
+            indexed.join()
+            var reclaimed = 0L
+            val active = synchronized(this@SongDownloads) { jobs.keys.toSet() }
+            if (cache != null) for ((id, file) in files.value) {
+                if (id == playing || id in active || !file.intact()) continue
+                runCatching {
+                    val size = cache.getCachedSpans(id).sumOf { it.length }
+                    if (size > 0) {
+                        cache.removeResource(id)
+                        reclaimed += size
+                    }
+                }
+            }
+            val cutoff = System.currentTimeMillis() - 86400000L
+            File(app.cacheDir, "shared").listFiles()?.filter {
+                it.name.startsWith("WEST-") && it.extension == "jpg" && it.lastModified() < cutoff
+            }?.forEach { val bytes = it.length(); if (it.delete()) reclaimed += bytes }
+            notify("Freed " + android.text.format.Formatter.formatShortFileSize(app, reclaimed))
+        }
     }
 
     // Called only on the Media3 loader, including immediately after a cold start.
@@ -66,16 +152,47 @@ internal object SongDownloads {
         })
     }.flowOn(Dispatchers.IO)
 
+    fun enqueue(items: List<MediaItem>, cache: Cache?) {
+        scope.launch {
+            indexed.join()
+            items.distinctBy { it.mediaId }.forEach { start(it, cache) }
+        }
+    }
+
     @Synchronized
     fun start(item: MediaItem, cache: Cache? = null) {
         val id = item.mediaId
         if (id in jobs || id in files.value || !SongDownloadStore.supports(id)) return
+        val meta = item.mediaMetadata
+        if (meta.title.isNullOrBlank()) return
+        prefs.edit().putString("transfer:$id", JSONObject().apply {
+            put("name", meta.title.toString())
+            put("artist", meta.artist?.toString())
+            put("art", meta.artworkUri?.toString())
+            put("duration", meta.extras?.getString("durationText"))
+        }.toString()).apply()
         update(id, DownloadStatus.Queued)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             indexed.join()
             if (id in files.value) return@launch
             try {
-                transfers.withPermit { download(item, cache) }
+                offline.first { !it }
+                transfers.withPermit {
+                    var retries = 0
+                    while (true) {
+                        offline.first { !it }
+                        try {
+                            download(item, cache)
+                            break
+                        } catch (e: IOException) {
+                            ensureActive()
+                            if (offline.value) continue
+                            if (e is InsufficientStorage || e is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException ||
+                                retries++ >= 2) throw e
+                            delay(1000L * retries)
+                        }
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -94,6 +211,7 @@ internal object SongDownloads {
         job.invokeOnCompletion {
             synchronized(this) {
                 jobs.remove(id)
+                prefs.edit().remove("transfer:$id").apply()
                 if (pending.value[id] !is DownloadStatus.Failed) update(id, null)
             }
         }
@@ -102,7 +220,10 @@ internal object SongDownloads {
 
     @Synchronized
     fun cancel(id: String) {
-        if (id !in files.value) jobs[id]?.cancel()
+        if (id !in files.value) {
+            jobs[id]?.cancel()
+            prefs.edit().remove("transfer:$id").apply()
+        }
     }
 
     fun remove(id: String) {
@@ -143,6 +264,7 @@ internal object SongDownloads {
             }
             files.value = files.value + (id to audio)
         }
+        store.discardParts(id)
         notify("Downloaded · ${item.mediaMetadata.title}")
     }
 }
@@ -214,7 +336,8 @@ internal suspend fun saveDownload(
                         if (count <= 0) throw IOException("Incomplete cached prefix")
                         remaining -= count
                         count
-                    } else tail?.read(buffer, 0, buffer.size) ?: -1
+                    } else if (SongDownloads.offlineOnly.value) throw IOException("Paused offline")
+                    else tail?.read(buffer, 0, buffer.size) ?: -1
                 }, progress = progress, beforeCommit = {
                     if (AudioDataSource.cachedIdentity(cache, id) != prefix.identity) throw IOException("Cache changed")
                     committing = true
@@ -235,6 +358,26 @@ internal suspend fun saveDownload(
     val info = response()
     val initial = selectStream(info.streamingData?.adaptiveFormats.orEmpty(), null, null,
         System.currentTimeMillis() / 1000)
+    val identity = AudioIdentity(initial.itag, initial.contentLength, initial.lastModified)
+    val offset = store.offset(id, identity)
+    if (offset > 0) {
+        val resume = http.createDataSource()
+        try {
+            context.ensureActive()
+            val total = checkNotNull(identity.length)
+            val (_, length) = resume.openAudio(spec.subrange(offset), info, initial, false)
+            if (length >= 0 && length != total - offset) throw IOException("Unexpected range")
+            return store.save(id, total, read = { buffer ->
+                context.ensureActive()
+                if (SongDownloads.offlineOnly.value) throw IOException("Paused offline")
+                resume.read(buffer, 0, buffer.size)
+            }, progress = progress, beforeCommit = beforeCommit, revision = identity, offset = offset)
+        } catch (e: androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+            if (e.responseCode != 416 && e.responseCode != 403) throw e
+        } finally {
+            runCatching { resume.close() }
+        }
+    }
     val source = http.createDataSource()
     try {
         context.ensureActive()
@@ -243,8 +386,10 @@ internal suspend fun saveDownload(
         if (expected <= 0 || length >= 0 && length != expected) throw IOException("Invalid audio length")
         return store.save(id, expected, read = { buffer ->
             context.ensureActive()
+            if (SongDownloads.offlineOnly.value) throw IOException("Paused offline")
             source.read(buffer, 0, buffer.size)
-        }, progress = progress, beforeCommit = beforeCommit)
+        }, progress = progress, beforeCommit = beforeCommit,
+            revision = AudioIdentity(format.itag, format.contentLength, format.lastModified))
     } finally {
         runCatching { source.close() }
     }

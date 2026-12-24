@@ -616,6 +616,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
     /** Refill only once per generation, never from two concurrent transition callbacks. */
     private fun maybeProcessRadio() {
+        if (SongDownloads.offlineOnly.value) return
         if (it.vfsfitvnm.vimusic.together.WestTogether.active) return
         val source = radio ?: return
         if (!preferences.getBoolean(smartContinueEnabledKey, true)) return
@@ -1136,7 +1137,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     // No extra player/audio output, and no speculative playlist downloads.
     private suspend fun warmPartyNext(id: String) = withContext(Dispatchers.IO) {
         val limit = 2L * 1024 * 1024
-        if (destroyed || cache.getCachedLength(id, 0L, limit) >= limit) return@withContext
+        if (SongDownloads.offlineOnly.value || destroyed || cache.getCachedLength(id, 0L, limit) >= limit) return@withContext
         val source = createDataSourceFactory().createDataSource()
         try {
             source.open(DataSpec.Builder().setUri(id).setKey(id).setLength(limit).build())
@@ -1290,6 +1291,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                 !preferences.getBoolean(smartContinueEnabledKey, true)) return
             // The user wants to skip now: if a network request is already running,
             // keep exactly one pending skip instead of launching duplicate requests.
+            if (SongDownloads.offlineOnly.value) return
             if (isLoadingRadio || radioRefillJob?.isActive == true) {
                 pendingSmartSkipGeneration = radioGeneration
                 return
@@ -1371,6 +1373,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
         private fun startRadio(endpoint: NavigationEndpoint.Endpoint.Watch?, justAdd: Boolean) {
             stopRadio()
+            if (SongDownloads.offlineOnly.value) return
             if (endpoint == null || (endpoint.videoId == null && endpoint.playlistId == null && endpoint.playlistSetVideoId == null)) return
             if (justAdd && !preferences.getBoolean(smartContinueEnabledKey, true)) return
             val source = YouTubeRadio(

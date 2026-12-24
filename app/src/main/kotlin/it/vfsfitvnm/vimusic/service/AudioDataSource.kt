@@ -108,7 +108,7 @@ internal class AudioDataSource(
             // Pin the source for this period. A download finishing mid-stream may be a different itag.
             local = downloadedFile(id)
         }
-        val direct = directPlayback()?.takeIf { it.mediaId == id }
+        val direct = directPlayback()?.takeIf { it.mediaId == id && !SongDownloads.offlineOnly.value }
         if (direct == null) {
             local?.takeIf { it.isFile }?.let { file ->
                 val reader = FileDataSource()
@@ -168,6 +168,7 @@ internal class AudioDataSource(
         override fun getUri(): Uri? = original
 
         override fun open(dataSpec: DataSpec): Long {
+            if (SongDownloads.offlineOnly.value) throw OfflineOnlyException()
             original = dataSpec.uri
             val response = resolve(id)
             response.checkPlayable(id)
@@ -178,6 +179,7 @@ internal class AudioDataSource(
             val initial = selectStream(response.streamingData?.adaptiveFormats.orEmpty(),
                 selected ?: stored, exclude, System.currentTimeMillis() / 1000)
             if (stored != null && !stored.matches(initial)) throw IncompatibleCacheException()
+            if (SongDownloads.offlineOnly.value) throw OfflineOnlyException()
             val (format, result) = network.openAudio(dataSpec, response, initial,
                 allowAlternative = selected == null && stored == null && direct == null)
             val identity = AudioIdentity(format.itag, format.contentLength, format.lastModified)
@@ -192,6 +194,11 @@ internal class AudioDataSource(
             }
             selected = identity
             return result
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (SongDownloads.offlineOnly.value) throw OfflineOnlyException()
+            return network.read(buffer, offset, length)
         }
 
         override fun close() {

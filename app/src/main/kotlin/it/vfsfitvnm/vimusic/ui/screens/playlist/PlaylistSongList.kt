@@ -91,6 +91,11 @@ fun PlaylistSongList(
         mutableStateOf(false)
     }
 
+    var choosing by rememberSaveable(browseId) { mutableStateOf(false) }
+    if (choosing) it.vfsfitvnm.vimusic.ui.screens.localplaylist.DownloadPicker(
+        playlistPage?.songsPage?.items.orEmpty().map(Innertube.SongItem::asMediaItem), null
+    ) { choosing = false }
+
     if (isImportingPlaylist) {
         TextFieldDialog(
             hintText = "Enter the playlist name",
@@ -140,6 +145,8 @@ fun PlaylistSongList(
                         .weight(1f)
                 )
 
+                HeaderIconButton(icon = R.drawable.download, color = colorPalette.text,
+                    onClick = { choosing = true })
                 HeaderIconButton(
                     icon = R.drawable.add,
                     color = colorPalette.text,

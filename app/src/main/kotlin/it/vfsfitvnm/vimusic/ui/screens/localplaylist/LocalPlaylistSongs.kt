@@ -87,6 +87,10 @@ fun LocalPlaylistSongs(
 
     var playlistWithSongs by persist<PlaylistWithSongs?>("localPlaylist/$playlistId/playlistWithSongs")
 
+    var choosing by rememberSaveable(playlistId) { mutableStateOf(false) }
+    if (choosing) DownloadPicker(playlistWithSongs?.songs.orEmpty().map { it.asMediaItem },
+        playlistId) { choosing = false }
+
     fun playlistItem(song: Song): androidx.media3.common.MediaItem {
         val item = song.asMediaItem
         val extras = android.os.Bundle(item.mediaMetadata.extras ?: android.os.Bundle())
@@ -233,6 +237,10 @@ fun LocalPlaylistSongs(
                                     }
 
                                     playlistWithSongs?.takeIf { it.songs.isNotEmpty() }?.let { snapshot ->
+                                        MenuEntry(
+                                            icon = R.drawable.download, text = "Download playlist",
+                                            onClick = { menuState.hide(); choosing = true }
+                                        )
                                         MenuEntry(
                                             icon = R.drawable.share_social,
                                             text = "Share playlist",

@@ -75,10 +75,19 @@ fun CacheSettings() {
             SettingsEntry(title = "Balanced storage", text = "64 MB artwork + 512 MB audio; applies on restart", onClick = { coilDiskCacheMaxSize = CoilDiskCacheMaxSize.`64MB`; exoPlayerDiskCacheMaxSize = ExoPlayerDiskCacheMaxSize.`512MB` })
             SettingsEntry(title = "More offline cache", text = "256 MB artwork + 2 GB audio; applies on restart", onClick = { coilDiskCacheMaxSize = CoilDiskCacheMaxSize.`256MB`; exoPlayerDiskCacheMaxSize = ExoPlayerDiskCacheMaxSize.`2GB` })
         }
+        val offline by SongDownloads.offlineOnly.collectAsState()
         val downloads by SongDownloads.saved.collectAsState()
         SettingsGroup("Downloaded songs · ${downloads.size}") {
             BasicText(Formatter.formatShortFileSize(context, downloads.values.sumOf { it.size }),
                 style = LocalAppearance.current.typography.xxl.semiBold)
+            SwitchSettingEntry("Offline only", "Play saved and fully cached audio. Downloads wait until disabled.",
+                offline, { enabled ->
+                    if (enabled) binder?.stopRadio()
+                    SongDownloads.setOffline(enabled)
+                })
+            SettingsEntry(title = "Smart cleanup",
+                text = "Clear duplicate audio cache and old shared posters. Keep every download.",
+                onClick = { SongDownloads.cleanup(binder?.cache, binder?.player?.currentMediaItem?.mediaId) })
             SettingsDescription("Downloads are separate from the cache. To remove one, open its song menu in Library → Offline.")
         }
         SettingsGroup("Total cache in use") {

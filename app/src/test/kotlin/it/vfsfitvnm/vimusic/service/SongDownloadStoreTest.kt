@@ -19,6 +19,26 @@ class SongDownloadStoreTest {
         return SongDownloadStore(temp.root).save(key, expected, { input.read(it) }, progress, beforeCommit)
     }
 
+    @Test fun interruptionResumesOnlyTheSameRevisionAfterRestart() {
+        val revision = AudioIdentity(140, bytes.size.toLong(), 42L)
+        val input = bytes.inputStream()
+        assertThrows(IOException::class.java) {
+            SongDownloadStore(temp.root).save(id, bytes.size.toLong(), {
+                if (input.available() < bytes.size) throw IOException("network interrupted")
+                input.read(it)
+            }, {}, {}, revision)
+        }
+        val store = SongDownloadStore(temp.root)
+        assertTrue(store.restore().isEmpty())
+        val position = store.offset(id, revision)
+        assertTrue(position > 0L)
+        assertEquals(0L, store.offset(id, revision.copy(modified = 43L)))
+        assertEquals(0L, store.offset(id, revision.copy(itag = 251)))
+        val saved = store.save(id, bytes.size.toLong(), { input.read(it) }, {}, {}, revision, position)
+        assertArrayEquals(bytes, saved.file.readBytes())
+        assertEquals(0L, store.offset(id, revision))
+    }
+
     @Test fun fullDownloadSurvivesRestartUntilRemoved() {
         val progress = mutableListOf<Int>()
         val saved = save(bytes, progress = { progress.add(it) }, beforeCommit = {
