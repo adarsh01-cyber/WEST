@@ -7,6 +7,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
+import it.vfsfitvnm.vimusic.LocalPlayerServiceBinder
 import it.vfsfitvnm.vimusic.R
 import it.vfsfitvnm.vimusic.service.DownloadStatus
 import it.vfsfitvnm.vimusic.service.SongDownloadStore
@@ -17,6 +18,7 @@ import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
 internal fun SongDownload(item: MediaItem, dismissMenu: (() -> Unit)? = null) {
     val id = item.mediaId
     if (!SongDownloadStore.supports(id) || item.mediaMetadata.title.isNullOrBlank()) return
+    val binder = LocalPlayerServiceBinder.current
     val downloads by SongDownloads.saved.collectAsState()
     val pending by SongDownloads.status.collectAsState()
     val saved = id in downloads
@@ -51,7 +53,7 @@ internal fun SongDownload(item: MediaItem, dismissMenu: (() -> Unit)? = null) {
     val click: () -> Unit = {
         if (saved) removing = true
         else {
-            if (active) SongDownloads.cancel(id) else SongDownloads.start(item)
+            if (active) SongDownloads.cancel(id) else SongDownloads.start(item, binder?.cache)
             dismissMenu?.invoke()
         }
     }

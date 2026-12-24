@@ -4,6 +4,9 @@ import android.content.Context
 import android.widget.Toast
 import androidx.media3.common.MediaItem
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import it.vfsfitvnm.innertube.models.PlayerResponse
 import androidx.media3.datasource.cache.Cache
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.models.Song
@@ -22,7 +25,7 @@ internal sealed class DownloadStatus {
 
 internal object SongDownloads {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val transfers = Semaphore(1)
+    private val transfers = Semaphore(2)
     private val jobs = mutableMapOf<String, Job>()
     private val files = MutableStateFlow<Map<String, SavedAudio>>(emptyMap())
     private val pending = MutableStateFlow<Map<String, DownloadStatus>>(emptyMap())
@@ -64,7 +67,7 @@ internal object SongDownloads {
     }.flowOn(Dispatchers.IO)
 
     @Synchronized
-    fun start(item: MediaItem) {
+    fun start(item: MediaItem, cache: Cache? = null) {
         val id = item.mediaId
         if (id in jobs || id in files.value || !SongDownloadStore.supports(id)) return
         update(id, DownloadStatus.Queued)
@@ -72,7 +75,7 @@ internal object SongDownloads {
             indexed.join()
             if (id in files.value) return@launch
             try {
-                transfers.withPermit { download(item) }
+                transfers.withPermit { download(item, cache) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -122,41 +125,127 @@ internal object SongDownloads {
         scope.launch(Dispatchers.Main) { Toast.makeText(app, message, Toast.LENGTH_SHORT).show() }
     }
 
-    private suspend fun download(item: MediaItem) {
+    private suspend fun download(item: MediaItem, cache: Cache?) {
         val id = item.mediaId
         val context = currentCoroutineContext()
         update(id, DownloadStatus.Running(0))
-        val response = resolveAudio(id)
-        response.checkPlayable(id)
-        val initial = selectStream(response.streamingData?.adaptiveFormats.orEmpty(), null, null,
-            System.currentTimeMillis() / 1000)
-        context.ensureActive()
-        val source = audioHttpFactory().createDataSource()
-        try {
-            val (format, length) = source.openAudio(
-                DataSpec.Builder().setUri(id).setKey(id).build(), response, initial,
-                allowAlternative = true
-            )
-            val expected = format.contentLength ?: length
-            if (expected <= 0 || length >= 0 && length != expected) throw IOException("Invalid audio length")
-            val audio = store.save(id, expected, read = { buffer ->
-                context.ensureActive()
-                source.read(buffer, 0, buffer.size)
-            }, progress = { update(id, DownloadStatus.Running(it)) }, beforeCommit = {
+        val audio = saveDownload(id, cache, store, audioHttpFactory(), ::resolveAudio,
+            progress = { update(id, DownloadStatus.Running(it)) },
+            beforeCommit = {
                 context.ensureActive()
                 Database.insert(item)
                 context.ensureActive()
             })
-            synchronized(this) {
-                if (!context.isActive) {
-                    audio.file.delete()
-                    return
-                }
-                files.value = files.value + (id to audio)
+        synchronized(this) {
+            if (!context.isActive) {
+                audio.file.delete()
+                return
             }
-            notify("Downloaded · ${item.mediaMetadata.title}")
-        } finally {
-            runCatching { source.close() }
+            files.value = files.value + (id to audio)
         }
+        notify("Downloaded · ${item.mediaMetadata.title}")
+    }
+}
+
+// The playback cache can be released by the service or evicted while a job is queued.
+private data class CachedPrefix(val identity: AudioIdentity, val count: Long)
+
+private fun cachedPrefix(cache: Cache, id: String): CachedPrefix? {
+    val identity = AudioDataSource.cachedIdentity(cache, id) ?: return null
+    val size = identity.length ?: return null
+    if (size < 8) return null
+    val count = cache.getCachedLength(id, 0, size)
+    return if (count >= 8) CachedPrefix(identity, count) else null
+}
+
+internal suspend fun saveDownload(
+    id: String, cache: Cache?, store: SongDownloadStore, http: DataSource.Factory,
+    resolve: suspend (String) -> PlayerResponse, progress: (Int) -> Unit, beforeCommit: () -> Unit
+): SavedAudio {
+    val context = currentCoroutineContext()
+    val spec = DataSpec.Builder().setUri(id).setKey(id).build()
+    val prefix = try {
+        cache?.let { cachedPrefix(it, id) }
+    } catch (_: IllegalStateException) {
+        context.ensureActive()
+        null
+    }
+    var resolved: PlayerResponse? = null
+    suspend fun response(): PlayerResponse = resolved ?: resolve(id).also {
+        it.checkPlayable(id)
+        resolved = it
+    }
+
+    if (cache != null && prefix != null) {
+        val total = checkNotNull(prefix.identity.length)
+        // Partial files need a matching revision, exact size and format before splicing.
+        val complete = prefix.count == total
+        val match = if (complete || prefix.identity.modified == null) null else {
+            val formats = response().streamingData?.adaptiveFormats.orEmpty()
+            try {
+                selectStream(formats, prefix.identity, null, System.currentTimeMillis() / 1000)
+            } catch (_: IncompatibleCacheException) {
+                null
+            } catch (_: ExpiredStreamException) {
+                null
+            } catch (_: PlayableFormatNotFoundException) {
+                null
+            }
+        }
+        if (complete || match != null) {
+            val reader = CacheDataSource.Factory().setCache(cache)
+                .setCacheWriteDataSinkFactory(null).createDataSource()
+            var tail: DataSource? = null
+            var committing = false
+            try {
+                reader.open(spec.subrange(0, prefix.count))
+                var remaining = prefix.count
+                if (match != null) {
+                    val source = http.createDataSource()
+                    tail = source
+                    val (_, length) = source.openAudio(spec.subrange(prefix.count),
+                        response(), match, allowAlternative = false)
+                    if (length >= 0 && length != total - prefix.count) throw IOException("Invalid range")
+                }
+                return store.save(id, total, read = { buffer ->
+                    context.ensureActive()
+                    if (remaining > 0) {
+                        val count = reader.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+                        if (count <= 0) throw IOException("Incomplete cached prefix")
+                        remaining -= count
+                        count
+                    } else tail?.read(buffer, 0, buffer.size) ?: -1
+                }, progress = progress, beforeCommit = {
+                    if (AudioDataSource.cachedIdentity(cache, id) != prefix.identity) throw IOException("Cache changed")
+                    committing = true
+                    beforeCommit()
+                })
+            } catch (e: Exception) {
+                context.ensureActive()
+                if (committing || e is InsufficientStorage || e is CancellationException ||
+                    (e !is IOException && e !is IllegalStateException)) throw e
+                // A stale cache entry or unsupported range must not leave a partial download.
+            } finally {
+                runCatching { reader.close() }
+                runCatching { tail?.close() }
+            }
+        }
+    }
+    context.ensureActive()
+    val info = response()
+    val initial = selectStream(info.streamingData?.adaptiveFormats.orEmpty(), null, null,
+        System.currentTimeMillis() / 1000)
+    val source = http.createDataSource()
+    try {
+        context.ensureActive()
+        val (format, length) = source.openAudio(spec, info, initial, allowAlternative = true)
+        val expected = format.contentLength ?: length
+        if (expected <= 0 || length >= 0 && length != expected) throw IOException("Invalid audio length")
+        return store.save(id, expected, read = { buffer ->
+            context.ensureActive()
+            source.read(buffer, 0, buffer.size)
+        }, progress = progress, beforeCommit = beforeCommit)
+    } finally {
+        runCatching { source.close() }
     }
 }

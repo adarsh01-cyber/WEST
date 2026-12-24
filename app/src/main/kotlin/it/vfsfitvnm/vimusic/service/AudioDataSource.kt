@@ -152,10 +152,7 @@ internal class AudioDataSource(
     }
 
     private fun savedIdentity(id: String): AudioIdentity? {
-        val info = cache.getContentMetadata(id)
-        val itag = info.get(ITAG, 0L).toInt()
-        if (itag > 0) return AudioIdentity(itag,
-            info.get(LENGTH, -1L).takeIf { it > 0 }, info.get(MODIFIED, -1L).takeIf { it >= 0 })
+        cachedIdentity(cache, id)?.let { return it }
         val row = Database.cachedFormat(id) ?: return null
         return row.itag?.let { AudioIdentity(it, row.contentLength, row.lastModified) }
     }
@@ -203,9 +200,17 @@ internal class AudioDataSource(
         }
     }
 
-    private companion object {
-        const val ITAG = "custom_west_itag"
-        const val LENGTH = "custom_west_length"
-        const val MODIFIED = "custom_west_modified"
+    companion object {
+        fun cachedIdentity(cache: Cache, id: String): AudioIdentity? {
+            val info = cache.getContentMetadata(id)
+            val itag = info.get(ITAG, 0L).toInt()
+            if (itag <= 0) return null
+            return AudioIdentity(itag, info.get(LENGTH, -1L).takeIf { it > 0 },
+                info.get(MODIFIED, -1L).takeIf { it >= 0 })
+        }
+
+        private const val ITAG = "custom_west_itag"
+        private const val LENGTH = "custom_west_length"
+        private const val MODIFIED = "custom_west_modified"
     }
 }

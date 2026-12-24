@@ -17,6 +17,72 @@ import org.junit.Test
 
 /** Exercise the real Media3 cache and the same resolver boundary as playback without a live provider. */
 class AudioDataSourceTest {
+    @Test fun offlineSaveReusesVerifiedBytesAndRejectsStaleRevisions() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(context.cacheDir, "save-test-" + System.nanoTime())
+        val database = StandaloneDatabaseProvider(context)
+        val cache = SimpleCache(root.resolve("cache"), NoOpCacheEvictor(), database)
+        try {
+            val id = "abcdef123_-"
+            val bytes = "0000ftyp".toByteArray() + ByteArray(1024 * 1024 - 8) { it.toByte() }
+            val prefix = 768 * 1024
+            var revision = 7L
+            var networkBytes = 0
+            var lookups = 0
+            fun lookup(key: String): PlayerResponse {
+                lookups++
+                val format = AdaptiveFormat(itag = 140, mimeType = "audio/mp4",
+                    contentLength = bytes.size.toLong(), lastModified = revision,
+                    url = "https://audio.invalid/file")
+                return PlayerResponse(PlayerResponse.PlayabilityStatus("OK"), null,
+                    PlayerResponse.StreamingData(listOf(format)), PlayerResponse.VideoDetails(key))
+            }
+            val http = DataSource.Factory {
+                val delegate = ByteArrayDataSource(bytes)
+                object : DataSource by delegate {
+                    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                        val count = delegate.read(buffer, offset, length)
+                        if (count > 0) networkBytes += count
+                        return count
+                    }
+                }
+            }
+            fun fill(length: Int) {
+                val source = AudioDataSource(cache, http, { null }, { _, _, _ -> }, { null }, ::lookup)
+                val buffer = ByteArray(32768)
+                try {
+                    source.open(DataSpec.Builder().setKey(id).setUri(id).setLength(length.toLong()).build())
+                    while (source.read(buffer, 0, buffer.size) > 0) Unit
+                } finally {
+                    source.close()
+                }
+            }
+            fun verify(expectedBytes: Int, expectedLookups: Int) {
+                networkBytes = 0
+                lookups = 0
+                val saved = kotlinx.coroutines.runBlocking {
+                    saveDownload(id, cache, SongDownloadStore(root.resolve("offline")), http,
+                        { lookup(it) }, {}, {})
+                }
+                assertArrayEquals(bytes, saved.file.readBytes())
+                assertEquals(expectedBytes, networkBytes)
+                assertEquals(expectedLookups, lookups)
+                assertTrue(saved.file.delete())
+            }
+            fill(prefix)
+            verify(bytes.size - prefix, 1)
+            revision++
+            verify(bytes.size, 1)
+            revision--
+            fill(bytes.size)
+            verify(0, 0)
+        } finally {
+            cache.release()
+            database.close()
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun rejectedInitialStreamUsesOneOfferedAlternativeAndPreservesContext() {
         val first = AdaptiveFormat(itag = 251, mimeType = "audio/webm", url = "https://audio.invalid/a")
         val second = AdaptiveFormat(itag = 140, mimeType = "audio/mp4", url = "https://audio.invalid/b")

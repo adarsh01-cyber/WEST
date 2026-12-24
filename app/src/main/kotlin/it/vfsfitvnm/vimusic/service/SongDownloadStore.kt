@@ -41,12 +41,13 @@ internal class SongDownloadStore(private val directory: File) {
         beforeCommit: () -> Unit
     ): SavedAudio {
         require(supports(id) && size >= 8)
-        if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Cannot create download folder")
+        if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) throw IOException("Cannot create download folder")
         if (directory.usableSpace - 16L * 1024 * 1024 < size) throw InsufficientStorage()
         val partial = File(directory, "$id.part")
         val target = File(directory, "$id.$size.audio")
         try {
-            partial.outputStream().use { output ->
+            partial.outputStream().use { file ->
+                val output = file.buffered(128 * 1024)
                 val buffer = ByteArray(64 * 1024)
                 var written = 0L
                 var previous = -1
@@ -61,7 +62,8 @@ internal class SongDownloadStore(private val directory: File) {
                     previous = percent
                 }
                 if (written != size) throw EOFException()
-                output.fd.sync()
+                output.flush()
+                file.fd.sync()
             }
             // An HTTP success can still contain an HTML error instead of WebM or MP4 audio.
             val header = ByteArray(8)
