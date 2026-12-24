@@ -1,4 +1,4 @@
-name: WEST Signed APK Artifact
+name: WEST Signed Release Test APK
 on:
   push:
     branches: [west-v060-release-test]
@@ -24,27 +24,18 @@ jobs:
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager 'platforms;android-34' 'build-tools;34.0.0' 'platform-tools'
           chmod +x gradlew
-      - name: Configure signing
+      - name: Assemble release with a job-local test key
         env:
-          RELEASE_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          WEST_GATEWAY_URL: ${{ vars.WEST_GATEWAY_URL }}
         run: |
           set -euo pipefail
-          if [[ -z "${RELEASE_KEYSTORE:-}" || -z "${KEYSTORE_PASSWORD:-}" || -z "${KEY_ALIAS:-}" || -z "${KEY_PASSWORD:-}" ]]; then
-            echo 'One or more required repository signing secrets are unavailable.' >&2
-            exit 1
-          fi
           umask 077
-          printf '%s' "$RELEASE_KEYSTORE" | base64 --decode > release.keystore
-      - name: Build signed release
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          WEST_GATEWAY_URL: ${{ vars.WEST_GATEWAY_URL }}
-        run: ./gradlew --no-daemon --stacktrace :app:assembleRelease
+          export KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$KEYSTORE_PASSWORD"
+          export KEY_PASSWORD="$KEYSTORE_PASSWORD" KEY_ALIAS=west-release-test
+          trap 'rm -f release.keystore' EXIT
+          keytool -genkeypair -keystore release.keystore -storetype PKCS12 -alias "$KEY_ALIAS" -keyalg RSA -keysize 3072 -validity 3650 -storepass:env KEYSTORE_PASSWORD -keypass:env KEY_PASSWORD -dname "CN=WEST Release Test"
+          ./gradlew --no-daemon --stacktrace -PwestReleaseTest :app:assembleRelease
       - name: Verify signed release
         shell: bash
         run: |
@@ -59,18 +50,18 @@ jobs:
           test -n "$apk"
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs "$apk"
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" > dist/APK_BADGING.txt
-          grep -q "^package: name='it.vfsfitvnm.vimusic'" dist/APK_BADGING.txt
+          grep -q "^package: name='it.vfsfitvnm.vimusic.releasetest'" dist/APK_BADGING.txt
           version=$(sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" dist/APK_BADGING.txt)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test "$version" = "0.6.0"
           grep -q "versionCode='48'" dist/APK_BADGING.txt
           if grep -q "^application-debuggable" dist/APK_BADGING.txt; then exit 1; fi
-          cp "$apk" "dist/WEST-v${version}-release.apk"
-          (cd dist && sha256sum "WEST-v${version}-release.apk" > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          cp "$apk" "dist/WEST-v${version}-release-test.apk"
+          (cd dist && sha256sum "WEST-v${version}-release-test.apk" > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
       - name: Upload signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: WEST-Signed-Release
+          name: WEST-Release-Test
           path: dist/
           if-no-files-found: error
           retention-days: 14
