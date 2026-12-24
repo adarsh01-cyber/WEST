@@ -33,9 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
-import it.vfsfitvnm.vimusic.WestSync
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,9 +64,12 @@ fun SettingsScreen(initialSection: Int = 0) {
     if (showTogether) it.vfsfitvnm.vimusic.together.WestTogetherDialog { showTogether = false }
     val saveableStateHolder = rememberSaveableStateHolder()
 
-    val (tabIndex, onTabChanged) = rememberSaveable {
+    val (savedTab, onTabChanged) = rememberSaveable {
         mutableStateOf(initialSection)
     }
+
+    // A restored legacy account tab must fall back to the overview.
+    val tabIndex = savedTab.takeIf { it in 0..8 } ?: 0
 
     RouteHandler(listenToGlobalEmitter = true) {
         globalRoutes()
@@ -103,10 +104,6 @@ fun SettingsScreen(initialSection: Int = 0) {
                             6 -> About()
                             7 -> CacheSettings()
                             8 -> DatabaseSettings()
-                            9 -> Column(Modifier.verticalScroll(rememberScrollState())) {
-                                SettingsHeader("Account & integrations")
-                                SettingsGroup("WEST account") { CloudAccount() }
-                            }
                         }
                     }
                 }
@@ -119,14 +116,8 @@ fun SettingsScreen(initialSection: Int = 0) {
 private fun SettingsOverview(sections: List<String>, hints: List<String>, navigate: (Int) -> Unit, together: () -> Unit) {
     val (palette, type) = LocalAppearance.current
     val back = LocalSettingsBack.current
-    val context = LocalContext.current
-    val account = if (WestSync.connected)
-        com.google.android.gms.auth.api.signin.GoogleSignIn.getLastSignedInAccount(context)
-    else null
     var query by rememberSaveable { mutableStateOf("") }
     fun matches(vararg text: String) = query.isBlank() || text.any { it.contains(query.trim(), ignoreCase = true) }
-    val accountsVisible = BuildConfig.APPLICATION_ID.endsWith(".winter2026") &&
-        matches("Account & integrations Google profile login sign in switch sign out", account?.email.orEmpty())
     val togetherVisible = matches("WEST Together", "Listen with friends in a shared session")
     val audio = matches(sections[0], hints[0], "Audio quality, current audio stream, codec, sample rate, bitrate, equalizer, volume, Dolby Atmos, playback, queue")
     val storage = matches(sections[2], hints[2], "Downloads, cache, backup, export, restore")
@@ -160,10 +151,8 @@ private fun SettingsOverview(sections: List<String>, hints: List<String>, naviga
             }
             Spacer(Modifier.height(14.dp))
         }
-        if (accountsVisible || togetherVisible) SettingsGroup("") {
-            if (accountsVisible) SettingsEntry("Account & integrations",
-                account?.email ?: "Google sign-in and WEST Cloud", onClick = { navigate(9) })
-            if (togetherVisible) SettingsEntry("WEST Together", "Listen with friends in a shared session", onClick = together)
+        if (togetherVisible) SettingsGroup("") {
+            SettingsEntry("WEST Together", "Listen with friends in a shared session", onClick = together)
         }
         if (audio) SettingsGroup("Audio & playback") {
             SettingsEntry(sections[0], hints[0], onClick = { navigate(1) })
@@ -172,7 +161,7 @@ private fun SettingsOverview(sections: List<String>, hints: List<String>, naviga
             if (storage) SettingsEntry(sections[2], hints[2], onClick = { navigate(3) })
             general.forEach { index -> SettingsEntry(sections[index], hints[index], onClick = { navigate(index + 1) }) }
         }
-        if (!accountsVisible && !togetherVisible && !audio && !storage && general.isEmpty()) {
+        if (!togetherVisible && !audio && !storage && general.isEmpty()) {
             BasicText("No matching settings", style = type.s.secondary, modifier = Modifier.padding(20.dp))
         }
         if (query.isBlank()) SettingsBrand(Modifier.padding(top = 20.dp, bottom = 24.dp), showVersion = true)
@@ -300,7 +289,6 @@ internal fun SettingsBrand(modifier: Modifier = Modifier, showVersion: Boolean =
 }
 
 private fun settingsIcon(title: String): Int? = when (title) {
-    "Account & integrations" -> R.drawable.person
     "WEST Together" -> R.drawable.radio
     "Playback & audio", "Equalizer" -> R.drawable.equalizer
     "Appearance & motion" -> R.drawable.color_palette
