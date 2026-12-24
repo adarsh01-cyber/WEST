@@ -1,0 +1,96 @@
+package it.vfsfitvnm.vimusic.ui.screens.player
+
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import it.vfsfitvnm.vimusic.MainActivity
+import it.vfsfitvnm.vimusic.ui.styling.*
+import it.vfsfitvnm.vimusic.utils.preferences
+import java.io.File
+import org.junit.Test
+
+class ImmersiveLaunchTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val automation = instrumentation.uiAutomation
+
+    private fun find(label: String): AccessibilityNodeInfo {
+        val limit = SystemClock.elapsedRealtime() + 15000
+        while (SystemClock.elapsedRealtime() < limit) {
+            val pending = java.util.ArrayDeque<AccessibilityNodeInfo>()
+            automation.rootInActiveWindow?.let { pending.add(it) }
+            while (pending.isNotEmpty()) {
+                val node = pending.removeFirst()
+                if (node.text?.toString() == label || node.contentDescription?.toString() == label) return node
+                for (i in 0 until node.childCount) node.getChild(i)?.let { pending.add(it) }
+            }
+            SystemClock.sleep(100)
+        }
+        error("Missing $label")
+    }
+
+    private fun tap(label: String) {
+        var node: AccessibilityNodeInfo? = find(label)
+        while (node != null) {
+            if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
+            node = node.parent
+        }
+        error("No action for $label")
+    }
+
+    @Test fun nextSkipsAuthentication() {
+        instrumentation.targetContext.preferences.edit()
+            .putBoolean("westTasteOnboardingCompletedV1", false).commit()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            tap("Next")
+            find("Pick your languages")
+        }
+    }
+
+    @Test fun openAndTogglePosterWithAndWithoutArtwork() {
+        val context = instrumentation.targetContext
+        val file = File(context.cacheDir, "immersive-test.png")
+        file.outputStream().use {
+            Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+                .compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
+        try {
+            for (uri in listOf(Uri.fromFile(file), null)) {
+                val track = MediaItem.Builder().setMediaId("fixture")
+                    .setMediaMetadata(MediaMetadata.Builder().setTitle("Fixture").setArtworkUri(uri).build()).build()
+                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    scenario.onActivity { activity ->
+                        activity.setContent {
+                            val player = remember { ExoPlayer.Builder(activity).build() }
+                            DisposableEffect(player) { onDispose { player.release() } }
+                            val palette = DefaultDarkColorPalette
+                            CompositionLocalProvider(LocalAppearance provides Appearance(
+                                palette, typographyOf(palette.text, false, false), RectangleShape
+                            )) {
+                                ImmersivePlayerDialog(player, track, false, 0L, 10000L) { activity.finish() }
+                            }
+                        }
+                    }
+                    find("Fixture")
+                    SystemClock.sleep(600)
+                    tap("Fixture")
+                    tap("Hide")
+                    tap("Fixture")
+                    tap("Close")
+                }
+            }
+        } finally {
+            file.delete()
+        }
+    }
+}

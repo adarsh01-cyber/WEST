@@ -83,8 +83,6 @@ internal fun PersonalizationOnboardingScreen(onFinished: () -> Unit) {
 
     if (currentStage == 0) {
         var name by rememberSaveable { mutableStateOf(prefs.getString("west.name",null).orEmpty()) }
-        var signIn by rememberSaveable { mutableStateOf(false) }
-        val login = it.vfsfitvnm.vimusic.ui.screens.settings.rememberWestLogin { stage = 1 }
         val heading = typography.xxl.semiBold.copy(color=Color.White,fontSize=34.sp,lineHeight=39.sp)
         Column(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(
             Color(0xFF90243E), Color(0xFF411B3B), Color(0xFF171325), Color(0xFF0B0B13))))
@@ -97,48 +95,28 @@ internal fun PersonalizationOnboardingScreen(onFinished: () -> Unit) {
                     modifier=Modifier.clickable { finish(false) }.padding(12.dp))
             }
             Spacer(Modifier.height(22.dp))
-            BasicText(if (signIn) "Take your music with you" else "Welcome to WEST",style=heading)
+            BasicText("Welcome to WEST",style=heading)
             Spacer(Modifier.height(12.dp))
-            BasicText(if (signIn) "Sync your playlists and favourites across phones with WEST Cloud."
-                else "Choose a name for your station and listening sessions.",
+            BasicText("Choose a name for your station and listening sessions.",
                 style=typography.s.copy(color=Color.White.copy(alpha=.82f)))
-            if (signIn) {
-                Spacer(Modifier.height(26.dp))
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                    .background(Color.White.copy(alpha = .09f)).padding(15.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Image(painterResource(R.drawable.sync), null, Modifier.size(23.dp),
-                        colorFilter = ColorFilter.tint(Color.White))
-                    BasicText("Automatic sync after sign-in", style = typography.s.semiBold.copy(color = Color.White))
-                }
-            }
             Spacer(Modifier.weight(1f))
-            if (!signIn) {
-                BasicText("What should we call you?",style=typography.s.copy(color=Color.White))
-                Spacer(Modifier.height(10.dp))
-                BasicTextField(value=name,onValueChange={ name=it.take(40) },singleLine=true,
-                    textStyle=typography.s.copy(color=Color.White),cursorBrush=SolidColor(Color.White),
-                    modifier=Modifier.fillMaxWidth().background(Color.White.copy(alpha=.13f),CircleShape).padding(18.dp),
-                    decorationBox={ input ->
-                        Box {
-                            if (name.isEmpty()) BasicText("Your name",style=typography.s.copy(color=Color.LightGray))
-                            input()
-                        }
-                    })
-            }
+            BasicText("What should we call you?",style=typography.s.copy(color=Color.White))
+            Spacer(Modifier.height(10.dp))
+            BasicTextField(value=name,onValueChange={ name=it.take(40) },singleLine=true,
+                textStyle=typography.s.copy(color=Color.White),cursorBrush=SolidColor(Color.White),
+                modifier=Modifier.fillMaxWidth().background(Color.White.copy(alpha=.13f),CircleShape).padding(18.dp),
+                decorationBox={ input ->
+                    Box {
+                        if (name.isEmpty()) BasicText("Your name",style=typography.s.copy(color=Color.LightGray))
+                        input()
+                    }
+                })
             Spacer(Modifier.height(16.dp))
             Box(Modifier.fillMaxWidth().clip(CircleShape).background(Color.White).clickable {
-                if (signIn) login() else {
-                    prefs.edit().putString("west.name",name.trim()).apply()
-                    if (it.vfsfitvnm.vimusic.BuildConfig.APPLICATION_ID.endsWith(".winter2026") &&
-                        !it.vfsfitvnm.vimusic.WestSync.connected) signIn=true else stage=1
-                }
+                prefs.edit().putString("west.name", name.trim()).apply()
+                stage = 1
             }.padding(17.dp),contentAlignment=Alignment.Center) {
-                BasicText(if (signIn) "Continue with Google" else "Next",style=typography.s.semiBold.copy(color=Color.Black))
-            }
-            if (signIn) {
-                BasicText("Continue as guest",style=typography.s.copy(color=Color.White),
-                    modifier=Modifier.align(Alignment.CenterHorizontally).clickable { stage=1 }.padding(16.dp))
+                BasicText("Next",style=typography.s.semiBold.copy(color=Color.Black))
             }
         }
         return
