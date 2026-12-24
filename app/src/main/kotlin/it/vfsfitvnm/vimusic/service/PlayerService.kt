@@ -235,8 +235,30 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         return binder
     }
 
+    private var networkWatcher: ConnectivityManager.NetworkCallback? = null
+
     override fun onCreate() {
         super.onCreate()
+        if (Build.VERSION.SDK_INT >= 24) {
+            val manager = getSystemService<ConnectivityManager>()
+            val watcher = object : ConnectivityManager.NetworkCallback() {
+                private var current: android.net.Network? = null
+                override fun onAvailable(network: android.net.Network) {
+                    if (current != null && network != current) streamSession.clear()
+                    current = network
+                }
+                override fun onLost(network: android.net.Network) {
+                    if (current == network) {
+                        current = null
+                        streamSession.clear()
+                    }
+                }
+            }
+            if (manager != null) {
+                runCatching { manager.registerDefaultNetworkCallback(watcher) }
+                    .onSuccess { networkWatcher = watcher }
+            }
+        }
 
         bitmapProvider = BitmapProvider(
             bitmapSize = (256 * resources.displayMetrics.density).roundToInt(),
@@ -381,6 +403,10 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
     override fun onDestroy() {
         destroyed = true
+        networkWatcher?.let { watcher ->
+            runCatching { getSystemService<ConnectivityManager>()?.unregisterNetworkCallback(watcher) }
+        }
+        networkWatcher = null
         nextWarmJob?.cancel()
         streamSession.clear()
         bufferingJob?.cancel()
@@ -457,6 +483,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        PlaybackHealth.transition()
         cancelRetry()
         recovery = PlaybackRecovery()
         directPlayback = null
@@ -581,6 +608,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         cancelRetry()
         val id = player.currentMediaItem?.mediaId ?: return
         val index = player.currentMediaItemIndex
+        PlaybackHealth.failed()
         val failure = error.failure()
         // No song identifiers, raw exception text, cookies or signed URLs in WEST diagnostics.
         android.util.Log.w("PlayerService",
@@ -921,6 +949,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
     private var pendingSearch: MediaItem? = null
     override fun onEvents(player: Player, events: Player.Events) {
+        if (player.isPlaying && events.contains(Player.EVENT_IS_PLAYING_CHANGED)) PlaybackHealth.playing()
         if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION,
                 Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) scheduleNextWarm()
         if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED,
@@ -1269,6 +1298,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
         fun retryTrack(id: String, error: PlaybackException) {
             if (destroyed || player.currentMediaItem?.mediaId != id || player.playerError !== error) return
+            streamSession.manualRetry(id)
             cancelRetry()
             recovery = PlaybackRecovery()
             val denied = error.rejectedAudio()

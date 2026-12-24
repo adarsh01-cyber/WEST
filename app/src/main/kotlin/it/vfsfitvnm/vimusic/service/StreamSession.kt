@@ -13,6 +13,29 @@ internal class StreamSession(
     private val lookup: suspend (String, Boolean) -> PlayerResponse
 ) {
     private class Ready(val response: PlayerResponse, val until: Long)
+    private val blocked = LinkedHashMap<String,Pair<Long,PlaybackProblem>>()
+    private var epoch = 0L
+    private var throttledUntil = 0L
+
+    @Synchronized fun manualRetry(id: String) {
+        blocked.remove(id)
+        ready.remove(id)
+    }
+
+    @Synchronized private fun rememberFailure(id: String, problem: PlaybackProblem, generation: Long) {
+        if (generation!=epoch) return
+        val cooldown = when(problem) {
+            PlaybackProblem.SIGN_IN, PlaybackProblem.VERIFICATION -> 30_000L
+            PlaybackProblem.AGE, PlaybackProblem.REGION, PlaybackProblem.PRIVATE_TRACK,
+            PlaybackProblem.SUBSCRIPTION -> 600_000L
+            PlaybackProblem.LIVE_OFFLINE -> 15_000L
+            PlaybackProblem.THROTTLED -> { throttledUntil=now()+30_000L; return }
+            else -> return
+        }
+        blocked[id]=(now()+cooldown) to problem
+        if(blocked.size>64) blocked.remove(blocked.keys.first())
+    }
+
     private val ready = LinkedHashMap<String,Ready>()
     private val pending = mutableMapOf<Pair<String,Boolean>,Deferred<PlayerResponse>>()
     private val refused = LinkedHashMap<String,Pair<Long,Set<Int>>>()
@@ -22,12 +45,15 @@ internal class StreamSession(
         refused[id]?.takeIf { it.first>now() }?.second.orEmpty()
 
     @Synchronized fun reject(id: String, fingerprint: Int) {
+        PlaybackHealth.refused()
         ready.remove(id)
         refused[id] = (now()+30000L) to (rejected(id)+fingerprint).toList().takeLast(8).toSet()
         if(refused.size>32) refused.remove(refused.keys.first())
     }
 
     @Synchronized fun clear() {
+        epoch++
+        blocked.clear()
         ready.clear()
         refused.clear()
         pending.clear()
@@ -52,12 +78,29 @@ internal class StreamSession(
 
     suspend fun resolve(id: String): PlayerResponse {
         val task = synchronized(this) {
-            ready[id]?.let { if(it.until>now()) return it.response.withoutRejected(rejected(id)) }
+            ready[id]?.let {
+                if(it.until>now()) {
+                    PlaybackHealth.hit()
+                    return it.response.withoutRejected(rejected(id))
+                }
+            }
+            if(now()<throttledUntil) throw it.vfsfitvnm.innertube.requests.PlayerHttpException(429)
+            blocked[id]?.let { if(it.first>now()) throw ProviderDecision(it.second) }
+            blocked.remove(id)
             ready.remove(id)
             val alternate=rejected(id).isNotEmpty()
             val key=id to alternate
-            pending[key] ?: scope.async(start=CoroutineStart.LAZY) {
-                lookup(id,alternate).also { it.checkPlayable(id) }
+            val generation=epoch
+            pending[key]?.also { PlaybackHealth.joined() } ?: scope.async(start=CoroutineStart.LAZY) {
+                val started=now()
+                try {
+                    val response=lookup(id,alternate)
+                    response.checkPlayable(id)
+                    response.copy(responseContext=null)
+                } catch (e: java.io.IOException) {
+                    rememberFailure(id,playbackFailure(e,0).problem,generation)
+                    throw e
+                } finally { PlaybackHealth.resolved((now()-started).coerceAtLeast(0)) }
             }.also { job ->
                 pending[key]=job
                 job.invokeOnCompletion {
@@ -67,6 +110,7 @@ internal class StreamSession(
                 }
             }
         }
-        return task.await().withoutRejected(rejected(id))
+        val response = task.await()
+        return response.withoutRejected(rejected(id))
     }
 }

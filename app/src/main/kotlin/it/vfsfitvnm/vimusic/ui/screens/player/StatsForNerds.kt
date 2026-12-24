@@ -27,9 +27,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheSpan
-import it.vfsfitvnm.innertube.Innertube
-import it.vfsfitvnm.innertube.models.bodies.PlayerBody
-import it.vfsfitvnm.innertube.requests.player
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.LocalPlayerServiceBinder
 import it.vfsfitvnm.vimusic.models.Format
@@ -65,37 +62,13 @@ fun StatsForNerds(
             mutableStateOf(binder.cache.getCachedBytes(mediaId, 0, -1))
         }
 
-        var format by remember {
+        var format by remember(mediaId) {
             mutableStateOf<Format?>(null)
         }
 
         LaunchedEffect(mediaId) {
             Database.format(mediaId).distinctUntilChanged().collectLatest { currentFormat ->
-                if (currentFormat?.itag == null) {
-                    binder.player.currentMediaItem?.takeIf { it.mediaId == mediaId }?.let { mediaItem ->
-                        withContext(Dispatchers.IO) {
-                            delay(2000)
-                            Innertube.player(PlayerBody(videoId = mediaId))?.onSuccess { response ->
-                                response.streamingData?.highestQualityFormat?.let { format ->
-                                    Database.insert(mediaItem)
-                                    Database.insert(
-                                        Format(
-                                            songId = mediaId,
-                                            itag = format.itag,
-                                            mimeType = format.mimeType,
-                                            bitrate = format.bitrate,
-                                            loudnessDb = response.playerConfig?.audioConfig?.normalizedLoudnessDb,
-                                            contentLength = format.contentLength,
-                                            lastModified = format.lastModified
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    format = currentFormat
-                }
+                format = currentFormat
             }
         }
 
@@ -132,6 +105,11 @@ fun StatsForNerds(
                 .background(colorPalette.overlay)
                 .fillMaxSize()
         ) {
+            BasicText(
+                text = it.vfsfitvnm.vimusic.service.PlaybackHealth.summary(),
+                style = typography.xs.medium.color(colorPalette.onOverlay),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp)
+            )
             Row(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier
@@ -191,8 +169,8 @@ fun StatsForNerds(
                         text = buildString {
                             append(Formatter.formatShortFileSize(context, cachedBytes))
 
-                            format?.contentLength?.let {
-                                append(" (${(cachedBytes.toFloat() / it * 100).roundToInt()}%)")
+                            format?.contentLength?.takeIf { it > 0 }?.let {
+                                append(" (${(cachedBytes.toFloat() / it * 100).roundToInt().coerceIn(0,100)}%)")
                             }
                         },
                         maxLines = 1,

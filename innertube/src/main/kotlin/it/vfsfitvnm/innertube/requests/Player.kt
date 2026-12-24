@@ -47,7 +47,7 @@ private fun requestPlayer(
             connectTimeout = 8000
             readTimeout = 8000
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("X-Goog-FieldMask", "playabilityStatus.status,playerConfig.audioConfig,streamingData.adaptiveFormats,videoDetails.videoId")
+            setRequestProperty("X-Goog-FieldMask", "responseContext.visitorData,playabilityStatus.status,playabilityStatus.reason,playerConfig.audioConfig,streamingData.adaptiveFormats,videoDetails.videoId")
             configure()
         }
         val userAgent = conn.getRequestProperty("User-Agent")
@@ -64,7 +64,7 @@ private fun requestPlayer(
 private fun executePlayerRequest(videoId: String, visitorData: String?): PlayerResponse {
     val payload = """
     {
-        "videoId": "$videoId",
+        "videoId": ${kotlinx.serialization.json.JsonPrimitive(videoId)},
         "playbackContext": {
             "contentPlaybackContext": {
                 "html5Preference": "HTML5_PREF_WANTS"
@@ -81,7 +81,7 @@ private fun executePlayerRequest(videoId: String, visitorData: String?): PlayerR
                 "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
                 "osName": "visionOS",
                 "osVersion": "26.5.23O471",
-                "visitorData": "${visitorData ?: ""}",
+                ${visitorData?.let { "\"visitorData\": " + kotlinx.serialization.json.JsonPrimitive(it) + "," }.orEmpty()}
                 "hl": "en",
                 "gl": "US"
             }
@@ -102,7 +102,7 @@ private fun executePlayerRequest(videoId: String, visitorData: String?): PlayerR
 private fun executeAndroidVrRequest(videoId: String): PlayerResponse {
     val payload = """
     {
-        "videoId": "$videoId",
+        "videoId": ${kotlinx.serialization.json.JsonPrimitive(videoId)},
         "context": {
             "client": {
                 "clientName": "ANDROID_VR",
@@ -119,24 +119,30 @@ private fun executeAndroidVrRequest(videoId: String): PlayerResponse {
 }
 
 private fun PlayerResponse.hasAudio() =
-    playabilityStatus?.status == "OK" && streamingData?.highestQualityFormat != null
+    playabilityStatus?.status == "OK" && streamingData?.adaptiveFormats.orEmpty().any { format ->
+        format.itag > 0 && format.url?.startsWith("https://",ignoreCase=true)==true &&
+            (format.mimeType.startsWith("audio/webm",true) || format.mimeType.startsWith("audio/mp4",true))
+    }
 
 suspend fun Innertube.player(body: PlayerBody, preferAlternative: Boolean = false) = runCatchingNonCancellable {
     withContext(Dispatchers.IO) {
-        // Transport failures must reach the player. Only valid service responses
-        // belong in the existing client fallback path.
-        // A playable catalog response may still point to an expired media resource.
-        // Try the existing secondary lookup once on link refresh, preserving access restrictions.
-        if (preferAlternative) {
-            val refreshed = executeAndroidVrRequest(body.videoId)
-            if (refreshed.playabilityStatus?.status != "OK" || refreshed.hasAudio()) return@withContext refreshed
+        // Do not retry access decisions, timeouts or rate limits as format failures.
+        val session = guestSession
+        val visitor = session.current()
+        fun primary(): PlayerResponse {
+            val response = executePlayerRequest(body.videoId, visitor)
+            if (response.videoDetails?.videoId?.let { it != body.videoId } == true)
+                throw InvalidPlayerResponseException()
+            when (response.playabilityStatus?.status) {
+                "OK" -> session.accept(visitor, response.responseContext?.visitorData)
+                "LOGIN_REQUIRED" -> session.discard(visitor)
+            }
+            return response.copy(responseContext = null)
         }
-        var response = executePlayerRequest(body.videoId, getOrFetchVisitorData())
-        if (response.playabilityStatus?.status == "LOGIN_REQUIRED") {
-            response = executePlayerRequest(body.videoId, getOrFetchVisitorData(forceRefresh = true))
-        }
-        if (response.hasAudio() || preferAlternative || response.playabilityStatus?.status != "OK") return@withContext response
-        val alternative = executeAndroidVrRequest(body.videoId)
-        if (alternative.hasAudio()) alternative else response
+        fun secondary() = executeAndroidVrRequest(body.videoId).copy(responseContext=null)
+        val first = if (preferAlternative) secondary() else primary()
+        if (first.playabilityStatus?.status != "OK" || first.hasAudio()) return@withContext first
+        val second = if (preferAlternative) primary() else secondary()
+        if (second.hasAudio() || second.playabilityStatus?.status != "OK") second else first
     }
 }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import it.vfsfitvnm.vimusic.service.report
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -168,6 +169,7 @@ fun Thumbnail(
             error?.let { failure ->
                 PlaybackError(
                     message = failure.failure().message(failure.errorCode),
+                    details = failure.failure().report(failure.errorCode),
                     pending = binder.isRetryPending,
                     onRetry = { binder.retryTrack(currentWindow.mediaItem.mediaId, failure) },
                     onCancel = binder::cancelTrackRetry

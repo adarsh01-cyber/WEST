@@ -60,30 +60,9 @@ object Innertube {
     internal fun HttpRequestBuilder.mask(value: String = "*") =
         header("X-Goog-FieldMask", value)
 
-    var cachedVisitorData: String? = "Cgt4VUtYTFhDclJQZyjMjevVBjIKCgJJThIEGgAg"
-
-    suspend fun getOrFetchVisitorData(forceRefresh: Boolean = false): String? {
-        if (!forceRefresh && cachedVisitorData != null) {
-            return cachedVisitorData
-        }
-        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            try {
-                val conn = (java.net.URL("https://www.youtube.com").openConnection() as java.net.HttpURLConnection).apply {
-                    setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                    connectTimeout = 4000
-                    readTimeout = 4000
-                }
-                val text = conn.inputStream.bufferedReader().use { it.readText() }
-                val match = Regex("\"visitorData\":\"([^\"]+)\"").find(text)
-                match?.groupValues?.get(1)?.also {
-                    cachedVisitorData = it
-                } ?: cachedVisitorData
-            } catch (e: Exception) {
-                cachedVisitorData
-            }
-        }
-    }
-
+    // A guest session is learned only from normal provider responses.
+    // No preconfigured visitor identity, persistent cookie or homepage fetch.
+    val guestSession = GuestSession()
 
     data class Info<T : NavigationEndpoint.Endpoint>(
         val name: String?,
@@ -225,4 +204,30 @@ object Innertube {
         val items: List<T>?,
         val continuation: String?
     )
+}
+
+
+/** Monotonic expiry and compare-before-update keep a late response from
+ * replacing a newer session. The value never enters diagnostics or disk. */
+class GuestSession(private val now: () -> Long = { System.nanoTime()/1_000_000L }) {
+    private var value: String? = null
+    private var expires = 0L
+    @Synchronized fun current(): String? {
+        if (now() >= expires) value = null
+        return value
+    }
+
+    @Synchronized fun accept(previous: String?, next: String?) {
+        if (current() != previous || next.isNullOrEmpty() || next.length > 2048 ||
+            next.any { it.code !in 33..126 }) return
+        value = next
+        expires = now() + 30 * 60_000L
+    }
+
+    @Synchronized fun discard(previous: String?) {
+        if (value == previous) {
+            value = null
+            expires = 0L
+        }
+    }
 }

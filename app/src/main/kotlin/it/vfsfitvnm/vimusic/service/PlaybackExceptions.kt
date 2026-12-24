@@ -19,6 +19,23 @@ internal class PlayableFormatNotFoundException : IOException()
 internal class UnplayableException : IOException()
 internal class OfflineOnlyException : IOException()
 internal class LoginRequiredException : IOException()
+internal class ProviderDecision(val decision: PlaybackProblem) : IOException()
+
+/** Translate only known categories. Never print or store the raw server reason. */
+internal fun classifyDecision(status: String?, reason: String?): PlaybackProblem? {
+    if (status == "OK" || status == null) return null
+    val clean = reason.orEmpty().take(512).lowercase()
+    return when {
+        status == "LIVE_STREAM_OFFLINE" -> PlaybackProblem.LIVE_OFFLINE
+        "not a bot" in clean || "confirm you" in clean && "bot" in clean -> PlaybackProblem.VERIFICATION
+        "age-restricted" in clean || "confirm your age" in clean -> PlaybackProblem.AGE
+        "private video" in clean || "video is private" in clean -> PlaybackProblem.PRIVATE_TRACK
+        "not available in your country" in clean || "not available in your region" in clean -> PlaybackProblem.REGION
+        "premium" in clean || "members-only" in clean || "members only" in clean -> PlaybackProblem.SUBSCRIPTION
+        status == "LOGIN_REQUIRED" -> PlaybackProblem.SIGN_IN
+        else -> null
+    }
+}
 internal class VideoIdMismatchException : IOException()
 internal class ExpiredStreamException : IOException()
 internal class IncompatibleCacheException : IOException()
@@ -31,7 +48,14 @@ internal enum class PlaybackProblem(val description: String) {
     LINK("The audio link is unavailable."),
     REPEATED_LINK("No new audio link was available. Try again later."),
     THROTTLED("Too many requests. Wait a little before retrying."),
-    RESTRICTED("The music service has restricted this track."),
+    RESTRICTED("The music service refused the request."),
+    SIGN_IN("The provider requires sign-in for this request."),
+    VERIFICATION("The music service requires verification."),
+    LIVE_OFFLINE("This live stream is offline."),
+    AGE("The provider requires age verification."),
+    REGION("This track is unavailable in your region."),
+    PRIVATE_TRACK("This track is private."),
+    SUBSCRIPTION("This track requires a paid membership."),
     SECURE_CONNECTION("Couldn't establish a secure connection."),
     UNAVAILABLE("This track is currently unavailable."),
     RESPONSE("The music service returned an invalid response."),
@@ -74,7 +98,8 @@ internal fun playbackFailure(error: Throwable, code: Int): PlaybackFailure {
             is PlayerHttpException -> return httpFailure(cause.status, false)
             is InvalidPlayerResponseException -> PlaybackProblem.RESPONSE
             is UnplayableException -> PlaybackProblem.UNAVAILABLE
-            is LoginRequiredException -> PlaybackProblem.RESTRICTED
+            is LoginRequiredException -> PlaybackProblem.SIGN_IN
+            is ProviderDecision -> cause.decision
             is VideoIdMismatchException -> PlaybackProblem.MISMATCH
             is PlayableFormatNotFoundException -> PlaybackProblem.NO_FORMAT
             is InvalidAudioPayload, is ExpiredStreamException, is MalformedURLException -> PlaybackProblem.LINK
@@ -107,3 +132,41 @@ internal fun playbackFailure(error: Throwable, code: Int): PlaybackFailure {
 }
 
 internal fun PlaybackException.failure() = playbackFailure(this, errorCode)
+
+/** Local process totals only. No identifiers, URLs, tokens or exception messages. */
+internal object PlaybackHealth {
+    private var lookups = 0
+    private var cacheHits = 0
+    private var shared = 0
+    private var refused = 0
+    private var resolvedMs = 0L
+    private var failures = 0
+    private var recoveries = 0
+    private var waiting = false
+
+    @Synchronized fun resolved(ms: Long) { lookups++; resolvedMs = ms }
+    @Synchronized fun hit() { cacheHits++ }
+    @Synchronized fun joined() { shared++ }
+    @Synchronized fun refused() { refused++ }
+    @Synchronized fun failed() { failures++; waiting=true }
+    @Synchronized fun transition() { waiting=false }
+    @Synchronized fun playing() { if(waiting) recoveries++; waiting=false }
+    @Synchronized fun summary() =
+        "Lookups $lookups · Reused $cacheHits · Joined $shared\nLast lookup ${resolvedMs}ms · Refusals $refused\nErrors $failures · Recovered $recoveries"
+}
+
+internal fun PlaybackFailure.report(code: Int): String {
+    val stage = when(problem) {
+        PlaybackProblem.LINK, PlaybackProblem.REPEATED_LINK -> "media"
+        PlaybackProblem.SIGN_IN, PlaybackProblem.VERIFICATION, PlaybackProblem.LIVE_OFFLINE,
+        PlaybackProblem.AGE, PlaybackProblem.REGION, PlaybackProblem.PRIVATE_TRACK,
+        PlaybackProblem.SUBSCRIPTION, PlaybackProblem.NO_FORMAT, PlaybackProblem.RESPONSE -> "provider"
+        PlaybackProblem.CACHE, PlaybackProblem.OFFLINE_ONLY -> "local"
+        PlaybackProblem.CONNECTION, PlaybackProblem.TIMEOUT, PlaybackProblem.SECURE_CONNECTION -> "network"
+        else -> "playback"
+    }
+    return "WEST " + it.vfsfitvnm.vimusic.BuildConfig.VERSION_NAME +
+        " · SDK " + android.os.Build.VERSION.SDK_INT +
+        "\n$stage / ${problem.name} / $code" + (httpStatus?.let { " / HTTP $it" } ?: "") +
+        "\n" + PlaybackHealth.summary()
+}

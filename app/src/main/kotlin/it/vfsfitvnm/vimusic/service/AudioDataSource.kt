@@ -229,6 +229,10 @@ internal suspend fun resolveAudio(id: String): PlayerResponse {
 
 internal fun PlayerResponse.checkPlayable(id: String) {
     if (videoDetails?.videoId?.let { it != id } == true) throw VideoIdMismatchException()
+    classifyDecision(playabilityStatus?.status,playabilityStatus?.reason)?.let {
+        if (it==PlaybackProblem.SIGN_IN) throw LoginRequiredException()
+        throw ProviderDecision(it)
+    }
     when (playabilityStatus?.status) {
         "OK" -> Unit
         "LOGIN_REQUIRED" -> throw LoginRequiredException()

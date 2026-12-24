@@ -10,10 +10,15 @@ data class PlayerResponse(
     val videoDetails: VideoDetails?,
     // Local request metadata only. Never accept headers supplied by response JSON.
     @kotlinx.serialization.Transient val streamUserAgent: String? = null,
+    val responseContext: ResponseContext? = null,
 ) {
     @Serializable
+    data class ResponseContext(val visitorData: String? = null)
+
+    @Serializable
     data class PlayabilityStatus(
-        val status: String?
+        val status: String?,
+        val reason: String? = null
     )
 
     @Serializable

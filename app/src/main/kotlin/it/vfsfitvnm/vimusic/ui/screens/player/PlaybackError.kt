@@ -24,11 +24,14 @@ import it.vfsfitvnm.vimusic.utils.medium
 @Composable
 internal fun PlaybackError(
     message: String,
+    details: String = "",
     pending: Boolean,
     onRetry: () -> Unit,
     onCancel: () -> Unit
 ) {
     val (_, typography) = LocalAppearance.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val copied = androidx.compose.runtime.remember(message,details) { androidx.compose.runtime.mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -43,6 +46,16 @@ internal fun PlaybackError(
             style = typography.xs.center.medium.color(Color.White)
         )
         DialogTextButton(text = "Retry", onClick = onRetry, primary = true)
+        if (!pending && details.isNotEmpty()) {
+            BasicText(
+                text = if (copied.value) "Diagnostics copied" else "Copy diagnostics",
+                style = typography.xs.medium.color(Color.White),
+                modifier = Modifier.clickable {
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(details))
+                    copied.value = true
+                }.padding(10.dp)
+            )
+        }
         if (pending) {
             BasicText(
                 text = "Cancel retry",

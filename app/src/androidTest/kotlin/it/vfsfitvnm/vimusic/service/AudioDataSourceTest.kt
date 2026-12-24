@@ -504,4 +504,92 @@ class AudioDataSourceTest {
             assertArrayEquals(byteArrayOf(51,52),out)
         } finally { network.close() }
     }
+
+    @Test fun guestSessionStartsEmptyAndExpiresWithoutReusingPreviousIdentity() {
+        var time = 0L
+        val session = it.vfsfitvnm.innertube.GuestSession { time }
+        assertNull(session.current())
+        session.accept(null,"invalid\nheader")
+        assertNull(session.current())
+        session.accept(null,"alpha")
+        session.accept(null,"late")
+        assertEquals("alpha",session.current())
+        session.accept("alpha","beta")
+        session.discard("alpha")
+        assertEquals("beta",session.current())
+        time = 30*60_000L
+        assertNull(session.current())
+        session.accept(null,"new")
+        session.discard("new")
+        assertNull(session.current())
+    }
+
+    @Test fun accessDecisionsAndTransportFailuresRemainDistinct() {
+        val reasons = mapOf(
+            "Sign in to confirm your age" to PlaybackProblem.AGE,
+            "This is a private video" to PlaybackProblem.PRIVATE_TRACK,
+            "Not available in your country" to PlaybackProblem.REGION,
+            "Sign in to confirm you're not a bot" to PlaybackProblem.VERIFICATION,
+            "Requires Premium" to PlaybackProblem.SUBSCRIPTION,
+            "opaque-user-secret" to PlaybackProblem.SIGN_IN
+        )
+        for ((reason,expected) in reasons) {
+            val response = PlayerResponse(PlayerResponse.PlayabilityStatus("LOGIN_REQUIRED",reason), null,null,null)
+            val failure = playbackFailure(checkNotNull(runCatching { response.checkPlayable("hidden-id") }.exceptionOrNull()),0)
+            assertEquals(expected,failure.problem)
+            assertNull(PlaybackRecovery().next(expected))
+            assertFalse(failure.report(0).contains("opaque-user-secret"))
+            assertFalse(failure.report(0).contains("hidden-id"))
+        }
+        assertEquals(PlaybackProblem.LINK,httpFailure(403,true).problem)
+        assertEquals(PlaybackProblem.RESTRICTED,httpFailure(403,false).problem)
+        assertNull(classifyDecision("OK","private video"))
+    }
+
+    @Test fun refusalCooldownIsPerTrackAndManualRetryRechecks() = runBlocking {
+        var time=0L
+        var calls=0
+        val session=StreamSession({time}) { _,_ ->
+            calls++
+            PlayerResponse(PlayerResponse.PlayabilityStatus("LOGIN_REQUIRED"),null,null,null)
+        }
+        suspend fun reject(id: String) {
+            val error=checkNotNull(runCatching { session.resolve(id) }.exceptionOrNull())
+            assertEquals(PlaybackProblem.SIGN_IN,playbackFailure(error,0).problem)
+        }
+        reject("a")
+        reject("a")
+        assertEquals(1,calls)
+        reject("b")
+        assertEquals(2,calls)
+        session.manualRetry("a")
+        reject("a")
+        assertEquals(3,calls)
+        time=31000
+        reject("a")
+        assertEquals(4,calls)
+        session.clear()
+        reject("a")
+        assertEquals(5,calls)
+    }
+
+    @Test fun serviceThrottleHasABoundedCooldownAndTimeoutIsNotCached() = runBlocking {
+        var time=0L
+        var calls=0
+        val session=StreamSession({time}) { _,_ ->
+            calls++
+            if(calls==1) throw it.vfsfitvnm.innertube.requests.PlayerHttpException(429)
+            throw java.net.SocketTimeoutException()
+        }
+        suspend fun problem(id:String)=playbackFailure(
+            checkNotNull(runCatching { session.resolve(id) }.exceptionOrNull()),0).problem
+        assertEquals(PlaybackProblem.THROTTLED,problem("a"))
+        session.manualRetry("b")
+        assertEquals(PlaybackProblem.THROTTLED,problem("b"))
+        assertEquals(1,calls)
+        time=31000
+        assertEquals(PlaybackProblem.TIMEOUT,problem("b"))
+        assertEquals(PlaybackProblem.TIMEOUT,problem("b"))
+        assertEquals(3,calls)
+    }
 }
