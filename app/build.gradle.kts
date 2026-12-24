@@ -73,8 +73,8 @@ android {
             isShrinkResources = true
             manifestPlaceholders["appName"] = "WEST"
             if (project.hasProperty("westReleaseTest")) {
-                applicationIdSuffix = ".rangetest"
-                manifestPlaceholders["appName"] = "WEST Range Test"
+                applicationIdSuffix = ".momentstest"
+                manifestPlaceholders["appName"] = "WEST Moments Test"
             }
             if (signingReady) {
                 signingConfig = signingConfigs.getByName("release")

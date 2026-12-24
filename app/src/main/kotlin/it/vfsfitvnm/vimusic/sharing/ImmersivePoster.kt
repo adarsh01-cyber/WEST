@@ -15,27 +15,49 @@ import kotlinx.coroutines.*
 import java.io.File
 
 internal object ImmersivePoster {
-    fun draw(context: Context, item: MediaItem, art: Bitmap?): Bitmap {
+    fun draw(context: Context, item: MediaItem, art: Bitmap?, style: Int = 0, wave: Boolean = true): Bitmap {
         val out = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
-        val p = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        val tint = art?.getPixel(art.width / 2, art.height / 2) ?: Color.rgb(167, 137, 154)
-        val ink = Color.rgb(34, 28, 32)
-        p.shader = LinearGradient(0f, 0f, 360f, 1920f,
-            ColorUtils.blendARGB(tint, Color.WHITE, .68f),
-            ColorUtils.blendARGB(tint, Color.rgb(255, 243, 221), .88f), Shader.TileMode.CLAMP)
-        canvas.drawPaint(p)
-        p.shader = null
-        val logo = context.getDrawable(R.drawable.west_logo_wordmark_light)
-        logo?.setBounds(364, 284, 716, 368)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val random = kotlin.random.Random(item.mediaId.hashCode())
+        val palette = art?.let { Bitmap.createScaledBitmap(it, 6, 9, true) }
+        val pixels = IntArray(540 * 960)
+        val wash = when (style) { 1 -> 0xff08081d.toInt(); 2 -> 0xffefbc7c.toInt(); else -> 0xffffefda.toInt() }
+        val colors = IntArray(54) { i ->
+            val c = palette?.getPixel(i % 6, i / 6) ?: 0xff988897.toInt()
+            ColorUtils.blendARGB(c, wash, when(style) { 1 -> .78f; 2 -> .64f; else -> .59f })
+        }
+        fun smooth(t: Float) = t*t*(3f-2f*t)
+        for (y in 0 until 960) {
+            val v = y / 120f
+            val row = v.toInt() * 6
+            val strip = IntArray(6) { i -> ColorUtils.blendARGB(colors[row+i],colors[row+i+6],smooth(v%1f)) }
+            for (x in 0 until 540) {
+                val u = x/108f
+                val a = u.toInt()
+                val c = ColorUtils.blendARGB(strip[a],strip[a+1],smooth(u%1f))
+                val dx = x/270f-1f
+                val dy = y/480f-1f
+                val d = (random.nextFloat() * 2 - 1) * (if(style==2) 16 else 9) + 9 - 16*(dx*dx+dy*dy)
+                pixels[y*540+x] = Color.rgb((Color.red(c)+d).toInt().coerceIn(0,255),
+                    (Color.green(c)+d).toInt().coerceIn(0,255),(Color.blue(c)+d).toInt().coerceIn(0,255))
+            }
+        }
+        val bg = Bitmap.createBitmap(pixels,540,960,Bitmap.Config.ARGB_8888)
+        canvas.drawBitmap(bg,null,Rect(0,0,1080,1920),p)
+        bg.recycle()
+        val ink = if(style==1) Color.WHITE else 0xff251e1a.toInt()
+        val logo = context.getDrawable(R.drawable.west_logo_wordmark_light)?.mutate()
+        if(style==1) logo?.setTint(Color.WHITE)
+        logo?.setBounds(340, 389, 740, 485)
         logo?.draw(canvas)
-        val box = RectF(144f, 454f, 936f, 1246f)
-        p.color = Color.WHITE
-        p.setShadowLayer(48f, 0f, 20f, 0x46000000)
-        canvas.drawRoundRect(box, 42f, 42f, p)
+        val box = RectF(198f, 577f, 882f, 1261f)
+        p.color = 0xfff7ead6.toInt()
+        p.setShadowLayer(62f, 0f, 26f, 0x63000000)
+        canvas.drawRoundRect(box, 22f, 22f, p)
         p.clearShadowLayer()
         canvas.save()
-        canvas.clipPath(Path().apply { addRoundRect(box, 42f, 42f, Path.Direction.CW) })
+        canvas.clipPath(Path().apply { addRoundRect(box, 22f, 22f, Path.Direction.CW) })
         if (art != null) {
             val side = minOf(art.width, art.height)
             val x = (art.width - side) / 2
@@ -43,30 +65,21 @@ internal object ImmersivePoster {
             canvas.drawBitmap(art, Rect(x, y, x + side, y + side), box, p)
         } else {
             context.getDrawable(R.drawable.west_launcher_foreground)?.apply {
-                setBounds(144, 454, 936, 1246)
+                setBounds(198, 577, 882, 1261)
                 draw(canvas)
             }
         }
         canvas.restore()
-        val random = kotlin.random.Random(item.mediaId.hashCode())
-        p.strokeWidth = 6f
-        p.strokeCap = Paint.Cap.ROUND
-        repeat(72) { i ->
-            val h = 7f + random.nextFloat() * 41f
-            val x = 149f + 11f * i
-            p.color = ColorUtils.setAlphaComponent(ink, 225 - i)
-            canvas.drawLine(x, 1350f - h, x, 1350f + h, p)
+        if (wave) {
+            p.strokeWidth = 5.6f
+            p.strokeCap = Paint.Cap.ROUND
+            repeat(72) { i ->
+                val h = 4f + (16f + 32f * kotlin.math.sin(i * .191f).let { it * it }) * (.3f + .7f*random.nextFloat())
+                val x = 203f + 9.5f*i
+                p.color = ColorUtils.setAlphaComponent(ink,232-i)
+                canvas.drawLine(x,1368f-h,x,1368f+h,p)
+            }
         }
-        p.textAlign = Paint.Align.CENTER
-        fun line(value: CharSequence?, y: Float, size: Float, bold: Boolean) {
-            p.textSize = size
-            p.color = if (bold) ink else ColorUtils.setAlphaComponent(ink, 182)
-            p.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            val text = TextUtils.ellipsize(value?.toString().orEmpty(), p, 870f, TextUtils.TruncateAt.END)
-            canvas.drawText(text.toString(), 540f, y, p)
-        }
-        line(item.mediaMetadata.title, 1510f, 62f, true)
-        line(item.mediaMetadata.artist, 1586f, 43f, false)
         return out
     }
 

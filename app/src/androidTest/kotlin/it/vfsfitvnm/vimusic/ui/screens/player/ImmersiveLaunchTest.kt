@@ -61,7 +61,7 @@ class ImmersiveLaunchTest {
         val bitmap = it.vfsfitvnm.vimusic.sharing.ImmersivePoster.draw(instrumentation.targetContext, item, null)
         try {
             check(bitmap.width == 1080 && bitmap.height == 1920)
-            check((284 until 368).any { y -> (364 until 716).any { x ->
+            check((389 until 485).any { y -> (340 until 740).any { x ->
                 val color = bitmap.getPixel(x, y)
                 android.graphics.Color.red(color) > 200 && android.graphics.Color.green(color) < 90
             } })
@@ -133,11 +133,10 @@ class ImmersiveLaunchTest {
                     }
                     find("Fixture", artwork = true)
                     find("WEST logo", artwork = true)
-                    find("Save poster")
-                    find("Share story")
-                    tap("Clean")
-                    SystemClock.sleep(600)
                     tap("Fixture", artwork = true)
+                    find("Save poster")
+                    find("Create story")
+                    tap("Close")
                     tap("Reopen")
                     find("Fixture", artwork = true)
                     instrumentation.waitForIdleSync()
@@ -148,5 +147,41 @@ class ImmersiveLaunchTest {
         } finally {
             file.delete()
         }
+    }
+
+    @Test fun momentExportHasMovingBarsAndAudio() = kotlinx.coroutines.runBlocking {
+        val context = instrumentation.targetContext
+        val rate = 44100
+        val samples = ShortArray(rate*2) { i ->
+            (kotlin.math.sin(2*Math.PI*440*i/rate)*(if(i<rate) 1800 else 20000)).toInt().toShort()
+        }
+        val bitmap = it.vfsfitvnm.vimusic.sharing.ImmersivePoster.draw(context,
+            MediaItem.Builder().setMediaId("fixture").build(),null,0,false)
+        val movie = try {
+            it.vfsfitvnm.vimusic.sharing.MomentVideo.render(context,bitmap,false,samples,rate) {}
+        } finally { bitmap.recycle() }
+        val extractor = android.media.MediaExtractor()
+        val pcm = File(context.cacheDir,"fixture.pcm")
+        try {
+            extractor.setDataSource(movie.path)
+            val formats = (0 until extractor.trackCount).map { extractor.getTrackFormat(it) }
+            val video = formats.first { it.getString("mime")=="video/avc" }
+            check(video.getInteger("width")*16==video.getInteger("height")*9)
+            check(formats.any { it.getString("mime")=="audio/mp4a-latm" })
+            extractor.selectTrack(formats.indexOf(video))
+            var frames=0
+            while(extractor.sampleTime>=0) {
+                frames++
+                if(!extractor.advance()) break
+            }
+            check(frames==60)
+            val sound = it.vfsfitvnm.vimusic.sharing.MomentAudio.decode(movie,pcm)
+            check(sound.duration in 1900L..2100L)
+            check(sound.levels.take(60).average()<sound.levels.takeLast(60).average())
+            check(sound.clip(0).size>rate)
+            val longSong = it.vfsfitvnm.vimusic.sharing.MomentAudio(pcm,rate,
+                FloatArray(3000) { if(it>=1500) 1f else 0f },rate*30)
+            check(longSong.suggestion()==15000L)
+        } finally { extractor.release(); movie.delete(); pcm.delete() }
     }
 }

@@ -81,7 +81,8 @@ internal fun ImmersivePlayerDialog(
     val context = LocalContext.current
     val binder = LocalPlayerServiceBinder.current
     var lyrics by remember(mediaItem.mediaId) { mutableStateOf(false) }
-    var clean by remember { mutableStateOf(false) }
+    var clean by remember { mutableStateOf(true) }
+    var editing by remember(mediaItem.mediaId) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<MediaItem?>(null) }
     val scope = rememberCoroutineScope()
@@ -104,9 +105,13 @@ internal fun ImmersivePlayerDialog(
         pending = null
     }
     Dialog(
-        onDismissRequest = { if (lyrics) lyrics = false else onDismiss() },
+        onDismissRequest = { if (editing) editing = false else if (lyrics) lyrics = false else onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
+        if (editing) {
+            MomentEditor(mediaItem,player) { editing = false }
+            return@Dialog
+        }
         val view = LocalView.current
         DisposableEffect(view, clean) {
             val window = (view.parent as? DialogWindowProvider)?.window
@@ -135,9 +140,9 @@ internal fun ImmersivePlayerDialog(
                     ) { change, dx -> change.consume(); distance += dx }
                 }
             }
-            .combinedClickable(onClickLabel = "Return to player", role = Role.Button,
+            .combinedClickable(onClickLabel = "Toggle story controls", role = Role.Button,
                 onLongClickLabel = "Synced lyrics", onLongClick = { lyrics = true },
-                onClick = { if (lyrics) lyrics = false else onDismiss() })) {
+                onClick = { if (lyrics) lyrics = false else clean = !clean })) {
             // Both decodes share a source URL. Let Coil downsample the backdrop off the UI thread.
             val drift = if (reducedMotion) null else rememberInfiniteTransition().animateFloat(
                 initialValue = -1f, targetValue = 1f,
@@ -174,12 +179,12 @@ internal fun ImmersivePlayerDialog(
                 contentAlignment = Alignment.Center
             ) {
                 val tall = maxHeight > maxWidth && maxHeight >= 460.dp
-                val side = minOf(maxWidth * 0.70f, maxHeight * (if (tall) 0.50f else 0.64f), 480.dp)
-                val shape = RoundedCornerShape(side * 0.055f)
+                val side = minOf(maxWidth * 0.633f, maxHeight * (if (tall) 0.50f else 0.64f), 480.dp)
+                val shape = RoundedCornerShape(side * 0.032f)
                 Column(Modifier.width(side), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(Modifier.height(side * 0.28f), contentAlignment = Alignment.Center) {
+                    Box(Modifier.height(side * 0.40f), contentAlignment = Alignment.Center) {
                         Image(painterResource(R.drawable.west_logo_wordmark_light), "WEST logo",
-                            Modifier.width(side * .46f).aspectRatio(917f / 220f))
+                            Modifier.width(side * .58f).aspectRatio(917f / 220f))
                     }
                     Crossfade(
                         targetState = mediaItem,
@@ -205,16 +210,6 @@ internal fun ImmersivePlayerDialog(
                                 Modifier.fillMaxWidth().height(side * 0.135f))
                         }
                     }
-                    if (tall) {
-                        BasicText(metadata.title?.toString().orEmpty(),
-                            style = type.l.semiBold.copy(color = ink), maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
-                        metadata.artist?.toString()?.takeIf { it.isNotBlank() }?.let { artist ->
-                            Spacer(Modifier.height(3.dp))
-                            BasicText(artist, style = type.s.copy(color = ink.copy(alpha = 0.74f)),
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
                 }
             }
             if (!clean && !lyrics) {
@@ -229,8 +224,8 @@ internal fun ImmersivePlayerDialog(
                         if (android.os.Build.VERSION.SDK_INT >= 29) export(mediaItem, false)
                         else { pending = mediaItem; saveFile.launch("WEST.jpg") }
                     }
-                    action("Share story") { export(mediaItem, true) }
-                    action("Clean") { clean = true }
+                    action("Create story") { editing = true }
+                    action("Close") { onDismiss() }
                 }
             }
             if (lyrics) {
