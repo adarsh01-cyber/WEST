@@ -7,6 +7,12 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.media3.common.MediaItem
@@ -58,7 +64,7 @@ class ImmersiveLaunchTest {
         }
     }
 
-    @Test fun openAndTogglePosterWithAndWithoutArtwork() {
+    @Test fun openDismissAndReopenPosterWithAndWithoutArtwork() {
         val context = instrumentation.targetContext
         val file = File(context.cacheDir, "immersive-test.png")
         file.outputStream().use {
@@ -78,17 +84,23 @@ class ImmersiveLaunchTest {
                             CompositionLocalProvider(LocalAppearance provides Appearance(
                                 palette, typographyOf(palette.text, false, false), RectangleShape
                             )) {
-                                ImmersivePlayerDialog(player, track, false, 0L, 10000L) { activity.finish() }
+                                val open = remember { mutableStateOf(true) }
+                                if (open.value) {
+                                    ImmersivePlayerDialog(player, track) { open.value = false }
+                                } else {
+                                    BasicText("Reopen", Modifier.padding(64.dp).clickable { open.value = true })
+                                }
                             }
                         }
                     }
                     find("Fixture", artwork = true)
                     SystemClock.sleep(600)
                     tap("Fixture", artwork = true)
-                    tap("Hide")
+                    tap("Reopen")
+                    find("Fixture", artwork = true)
                     instrumentation.waitForIdleSync()
-                    tap("Fixture", artwork = true)
-                    tap("Close")
+                    instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                    find("Reopen")
                 }
             }
         } finally {

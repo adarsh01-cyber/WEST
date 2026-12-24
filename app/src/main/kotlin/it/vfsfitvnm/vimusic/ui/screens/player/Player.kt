@@ -417,13 +417,9 @@ fun Player(
         }
         var isImmersiveOpen by rememberSaveable { mutableStateOf(false) }
         if (isImmersiveOpen) {
-            val positionAndDuration = positionAndDurationState.value
             ImmersivePlayerDialog(
                 player = player,
                 mediaItem = mediaItem,
-                playing = shouldBePlaying,
-                position = positionAndDuration.first,
-                duration = positionAndDuration.second,
                 onDismiss = { isImmersiveOpen = false }
             )
         }
