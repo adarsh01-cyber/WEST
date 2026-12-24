@@ -77,7 +77,7 @@ internal fun playbackFailure(error: Throwable, code: Int): PlaybackFailure {
             is LoginRequiredException -> PlaybackProblem.RESTRICTED
             is VideoIdMismatchException -> PlaybackProblem.MISMATCH
             is PlayableFormatNotFoundException -> PlaybackProblem.NO_FORMAT
-            is ExpiredStreamException, is MalformedURLException -> PlaybackProblem.LINK
+            is InvalidAudioPayload, is ExpiredStreamException, is MalformedURLException -> PlaybackProblem.LINK
             is IncompatibleCacheException, is Cache.CacheException -> PlaybackProblem.CACHE
             is SocketTimeoutException -> PlaybackProblem.TIMEOUT
             is SSLException -> PlaybackProblem.SECURE_CONNECTION

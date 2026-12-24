@@ -121,15 +121,21 @@ private fun executeAndroidVrRequest(videoId: String): PlayerResponse {
 private fun PlayerResponse.hasAudio() =
     playabilityStatus?.status == "OK" && streamingData?.highestQualityFormat != null
 
-suspend fun Innertube.player(body: PlayerBody) = runCatchingNonCancellable {
+suspend fun Innertube.player(body: PlayerBody, preferAlternative: Boolean = false) = runCatchingNonCancellable {
     withContext(Dispatchers.IO) {
         // Transport failures must reach the player. Only valid service responses
         // belong in the existing client fallback path.
+        // A playable catalog response may still point to an expired media resource.
+        // Try the existing secondary lookup once on link refresh, preserving access restrictions.
+        if (preferAlternative) {
+            val refreshed = executeAndroidVrRequest(body.videoId)
+            if (refreshed.playabilityStatus?.status != "OK" || refreshed.hasAudio()) return@withContext refreshed
+        }
         var response = executePlayerRequest(body.videoId, getOrFetchVisitorData())
         if (response.playabilityStatus?.status == "LOGIN_REQUIRED") {
             response = executePlayerRequest(body.videoId, getOrFetchVisitorData(forceRefresh = true))
         }
-        if (response.hasAudio()) return@withContext response
+        if (response.hasAudio() || preferAlternative || response.playabilityStatus?.status != "OK") return@withContext response
         val alternative = executeAndroidVrRequest(body.videoId)
         if (alternative.hasAudio()) alternative else response
     }

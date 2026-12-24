@@ -253,7 +253,9 @@ internal object SongDownloads {
         val id = item.mediaId
         val context = currentCoroutineContext()
         update(id, DownloadStatus.Running(0))
-        val audio = saveDownload(id, cache, store, audioHttpFactory(), ::resolveAudio,
+        val http = audioHttpFactory()
+        val checked = DataSource.Factory { PlaybackRanges(http.createDataSource()) }
+        val audio = saveDownload(id, cache, store, checked, ::resolveAudio,
             progress = { update(id, DownloadStatus.Running(it)) },
             beforeCommit = {
                 context.ensureActive()

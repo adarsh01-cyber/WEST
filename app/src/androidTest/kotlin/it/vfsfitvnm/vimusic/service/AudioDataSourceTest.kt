@@ -14,6 +14,7 @@ import it.vfsfitvnm.innertube.models.PlayerResponse.StreamingData.AdaptiveFormat
 import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
+import kotlinx.coroutines.*
 
 /** Exercise the real Media3 cache and the same resolver boundary as playback without a live provider. */
 class AudioDataSourceTest {
@@ -411,5 +412,96 @@ class AudioDataSourceTest {
             database.close()
             folder.deleteRecursively()
         }
+    }
+
+    @Test fun resolverSharesWorkAndEvictsRefusedMedia() = runBlocking {
+        val calls=java.util.concurrent.atomic.AtomicInteger()
+        val gate=CompletableDeferred<Unit>()
+        var time=0L
+        val id="session-1"
+        val normal=AdaptiveFormat(itag=251,mimeType="audio/webm",url="https://audio.invalid/normal")
+        val fresh=normal.copy(url="https://audio.invalid/fresh")
+        val session=StreamSession({time}) { key, refresh ->
+            calls.incrementAndGet()
+            gate.await()
+            PlayerResponse(PlayerResponse.PlayabilityStatus("OK"),null,
+                PlayerResponse.StreamingData(if(refresh) listOf(normal,fresh) else listOf(normal)),
+                PlayerResponse.VideoDetails(key))
+        }
+        val requests=List(10) { async(start=CoroutineStart.UNDISPATCHED) { session.resolve(id) } }
+        requests.first().cancel()
+        gate.complete(Unit)
+        val response=requests.drop(1).awaitAll().first()
+        assertEquals(1,calls.get())
+        session.resolve(id)
+        assertEquals(2,calls.get()) // unverified responses are not retained
+        session.verified(id,response,normal)
+        session.resolve(id)
+        assertEquals(2,calls.get())
+        session.reject(id,checkNotNull(normal.url).hashCode())
+        val alternative=session.resolve(id)
+        assertEquals(listOf(fresh),alternative.streamingData?.adaptiveFormats)
+        assertEquals(3,calls.get())
+        session.verified(id,alternative,fresh)
+        time=31000L
+        session.resolve(id)
+        assertEquals(4,calls.get())
+    }
+
+    @Test fun clientRangeValidationReplaysEveryByte() {
+        val total=1048576+901
+        val bytes=ByteArray(total) { (it%219).toByte() }
+        val id="session-2"
+        val url="https://sample.googlevideo.com/audio?c=ANDROID_VR"
+        assertEquals(1048576L,mediaRangeBytes(url.replace("ANDROID_VR","VISIONOS")))
+        assertEquals(2097152L,mediaRangeBytes("https://notgooglevideo.com/audio?c=ANDROID_VR"))
+        val fmt=AdaptiveFormat(itag=251,mimeType="audio/webm",url=url,contentLength=total.toLong())
+        val response=PlayerResponse(PlayerResponse.PlayabilityStatus("OK"),null,
+            PlayerResponse.StreamingData(listOf(fmt)),PlayerResponse.VideoDetails(id))
+        val base=ByteArrayDataSource(bytes)
+        val ranges=mutableListOf<Long>()
+        val network=PlaybackRanges(object:DataSource by base {
+            override fun open(dataSpec: DataSpec): Long {
+                ranges.add(dataSpec.length)
+                return base.open(dataSpec)
+            }
+        })
+        try {
+            val spec=DataSpec.Builder().setKey(id).setUri(id).build()
+            assertEquals(total.toLong(),network.openAudio(spec,response,fmt,true).second)
+            val out=java.io.ByteArrayOutputStream()
+            val block=ByteArray(4100)
+            while(true) {
+                val n=network.read(block,3,4093)
+                if(n<0) break
+                out.write(block,3,n)
+            }
+            assertArrayEquals(bytes,out.toByteArray())
+            assertEquals(listOf(524288L,524288L,901L),ranges)
+        } finally { network.close() }
+    }
+
+    @Test fun mediaValidationRejectsHtmlBeforeSelectingAnAlternative() {
+        val id="session-3"
+        val bad=AdaptiveFormat(itag=251,mimeType="audio/webm",url="https://audio.invalid/bad")
+        val good=bad.copy(itag=140,mimeType="audio/mp4",url="https://audio.invalid/good")
+        val response=PlayerResponse(PlayerResponse.PlayabilityStatus("OK"),null,
+            PlayerResponse.StreamingData(listOf(bad,good)),PlayerResponse.VideoDetails(id))
+        val base=ByteArrayDataSource(byteArrayOf(51,52))
+        var wrong=true
+        val network=PlaybackRanges(object:DataSource by base {
+            override fun open(dataSpec: DataSpec): Long {
+                wrong=dataSpec.uri.toString()==bad.url
+                return base.open(dataSpec)
+            }
+            override fun getResponseHeaders()=mapOf("Content-Type" to listOf(if(wrong) "text/html" else "audio/mp4"))
+        })
+        try {
+            val spec=DataSpec.Builder().setKey(id).setUri(id).build()
+            assertEquals(good,network.openAudio(spec,response,bad,true).first)
+            val out=ByteArray(2)
+            assertEquals(2,network.read(out,0,2))
+            assertArrayEquals(byteArrayOf(51,52),out)
+        } finally { network.close() }
     }
 }

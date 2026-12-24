@@ -1,6 +1,7 @@
 package it.vfsfitvnm.vimusic.service
 
 import android.net.Uri
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -50,32 +51,92 @@ internal fun audioHttpFactory() = DefaultHttpDataSource.Factory()
         .setConnectTimeoutMs(12000)
         .setReadTimeoutMs(16000)
 
-/** Bound a fresh playback read as in 0.5.29, without telling Media3 that the
- * first range is the entire track. The cache still sees one continuous input.
- * Explicit ranges, downloads and unknown-length streams are left alone.
- */
+internal fun mediaRangeBytes(url: String): Long {
+    val parsed = url.toHttpUrlOrNull() ?: return 2L*1024*1024
+    if (parsed.host != "googlevideo.com" && !parsed.host.endsWith(".googlevideo.com")) return 2L*1024*1024
+    val profile = parsed.queryParameter("c").orEmpty()
+    return if (profile=="ANDROID_VR" || profile.startsWith("TVHTML5_SIMPLY")) 512L*1024 else 1024L*1024
+}
+
+internal class InvalidAudioPayload : IOException("Expected audio data")
+
+/** The probe is the first real read. Replay it exactly once into the cache/player. */
 internal class PlaybackRanges(private val upstream: DataSource) : DataSource by upstream {
     private var request: DataSpec? = null
     private var consumed = 0L
     private var remaining = 0L
     private var rangeLeft = 0L
+    private var chunk = 0L
+    private var prefix: ByteArray? = null
+    private var cursor = 0
+    private var openedUrl: String? = null
+    private var openedId: String? = null
+
+    fun validate(id: String?, url: String) {
+        openedId=id
+        openedUrl=url
+        checkType()
+        val bytes=ByteArray(16384)
+        val n=try { readRaw(bytes,0,bytes.size) } catch (_: java.io.EOFException) { throw InvalidAudioPayload() }
+        if(n<=0) throw InvalidAudioPayload()
+        // Some gateways return an HTML error page with HTTP 200 and no MIME type.
+        if(n>=5 && (request?.position ?: 0L)==0L && bytes[0]==60.toByte()) {
+            val header=String(bytes,0,minOf(n,32),Charsets.US_ASCII)
+            if(header.startsWith("<html",true) || header.startsWith("<!doctype",true)) throw InvalidAudioPayload()
+        }
+        prefix=bytes.copyOf(n)
+        cursor=0
+    }
+
+    private fun checkType() {
+        val mime=upstream.responseHeaders.entries.firstOrNull { it.key.equals("Content-Type",true) }
+            ?.value?.firstOrNull()?.substringBefore(';')?.trim()?.lowercase() ?: return
+        if(!mime.startsWith("audio/") && mime !in setOf("application/octet-stream","video/mp4","video/webm","application/mp4"))
+            throw InvalidAudioPayload()
+    }
 
     fun openTrack(spec: DataSpec, size: Long?): Long {
-        if (spec.length >= 0 || size == null || size <= spec.position) return upstream.open(spec)
+        chunk=mediaRangeBytes(spec.uri.toString())
+        if(size==null || size<=spec.position ||
+            (spec.length>=0 && (spec.length<=chunk || chunk==2L*1024*1024))) return upstream.open(spec)
         request = spec
         consumed = 0
-        remaining = size - spec.position
+        remaining = if(spec.length<0) size-spec.position else minOf(spec.length,size-spec.position)
         openNext(spec)
         return remaining
     }
 
     private fun openNext(spec: DataSpec) {
-        rangeLeft = minOf(remaining, 2L * 1024 * 1024)
+        rangeLeft = minOf(remaining, chunk)
         upstream.open(spec.subrange(consumed, rangeLeft))
+        checkType()
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
+        val saved=prefix
+        if(saved!=null) {
+            val count=minOf(length,saved.size-cursor)
+            saved.copyInto(buffer,offset,cursor,cursor+count)
+            cursor+=count
+            if(cursor==saved.size) prefix=null
+            return count
+        }
+        try {
+            return readRaw(buffer,offset,length)
+        } catch(e: IOException) {
+            val id=openedId
+            val url=openedUrl
+            if(id!=null && url!=null && e.isStreamRefusal()) {
+                streamSession.reject(id,url.hashCode())
+                if(e is HttpDataSource.InvalidResponseCodeException && e.responseCode==403)
+                    throw RejectedAudio(setOf(url.hashCode()))
+            }
+            throw e
+        }
+    }
+
+    private fun readRaw(buffer: ByteArray, offset: Int, length: Int): Int {
         val spec = request ?: return upstream.read(buffer, offset, length)
         if (remaining == 0L) return -1
         if (rangeLeft == 0L) {
@@ -92,6 +153,9 @@ internal class PlaybackRanges(private val upstream: DataSource) : DataSource by 
     }
 
     override fun close() {
+        prefix=null
+        openedUrl=null
+        openedId=null
         request = null
         upstream.close()
     }
@@ -101,6 +165,9 @@ internal class PlaybackRanges(private val upstream: DataSource) : DataSource by 
  * Only switch between formats offered in this playable response before reading
  * any bytes. A seek or a partial cache must keep its original byte layout.
  */
+private fun IOException.isStreamRefusal() = this is InvalidAudioPayload ||
+    (this is HttpDataSource.InvalidResponseCodeException && responseCode in listOf(403,404,410))
+
 internal fun DataSource.openAudio(
     spec: DataSpec,
     response: PlayerResponse,
@@ -117,16 +184,23 @@ internal fun DataSource.openAudio(
             val target = request.withUri(Uri.parse(url))
             val length = if (this is PlaybackRanges) openTrack(target, format.contentLength)
                 else open(target)
+            if(this is PlaybackRanges) {
+                validate(spec.key,url)
+                spec.key?.let { streamSession.verified(it,response,format) }
+            }
             return format to length
-        } catch (failure: HttpDataSource.InvalidResponseCodeException) {
-            if (failure.responseCode == 403) onRejected(url.hashCode())
+        } catch (failure: IOException) {
+            if(failure.isStreamRefusal()) {
+                spec.key?.let { streamSession.reject(it,url.hashCode()) }
+                if(failure is HttpDataSource.InvalidResponseCodeException && failure.responseCode==403) onRejected(url.hashCode())
+            }
             throw failure
         }
     }
     try {
         return start(initial)
-    } catch (failure: HttpDataSource.InvalidResponseCodeException) {
-        if (failure.responseCode != 403 || !allowAlternative || spec.position != 0L ||
+    } catch (failure: IOException) {
+        if (!failure.isStreamRefusal() || !allowAlternative || spec.position != 0L ||
             spec.length != androidx.media3.common.C.LENGTH_UNSET.toLong() ||
             response.playabilityStatus?.status != "OK") throw failure
         val choices = response.streamingData?.adaptiveFormats.orEmpty()
@@ -143,8 +217,15 @@ internal fun DataSource.openAudio(
     }
 }
 
-internal suspend fun resolveAudio(id: String): PlayerResponse =
-    Innertube.player(PlayerBody(videoId = id))?.getOrThrow() ?: throw InterruptedIOException()
+internal val streamSession = StreamSession { id, refresh ->
+    if(SongDownloads.offlineOnly.value) throw OfflineOnlyException()
+    Innertube.player(PlayerBody(videoId = id),preferAlternative=refresh)?.getOrThrow() ?: throw InterruptedIOException()
+}
+
+internal suspend fun resolveAudio(id: String): PlayerResponse {
+    if(SongDownloads.offlineOnly.value) throw OfflineOnlyException()
+    return streamSession.resolve(id)
+}
 
 internal fun PlayerResponse.checkPlayable(id: String) {
     if (videoDetails?.videoId?.let { it != id } == true) throw VideoIdMismatchException()
@@ -158,7 +239,7 @@ internal fun PlayerResponse.checkPlayable(id: String) {
 
 /**
  * One instance per Media3 period. CacheDataSource opens the network source only for holes.
- * No signed URLs are kept across requests, including retries, seeks and Together preloads.
+ * Validated URLs live briefly in memory only. Local and offline hits skip resolution.
  */
 internal class AudioDataSource(
     private val cache: Cache,

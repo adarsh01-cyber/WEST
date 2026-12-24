@@ -381,6 +381,8 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
     override fun onDestroy() {
         destroyed = true
+        nextWarmJob?.cancel()
+        streamSession.clear()
         bufferingJob?.cancel()
         cancelRetry()
         updatePartyWakeLock(false)
@@ -919,6 +921,8 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
     private var pendingSearch: MediaItem? = null
     override fun onEvents(player: Player, events: Player.Events) {
+        if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION,
+                Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) scheduleNextWarm()
         if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED,
                 Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_POSITION_DISCONTINUITY,
                 Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)) watchBuffering()
@@ -1138,12 +1142,42 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         }
     }
 
-    // Only Together preloading is capped at 2 MiB. Normal playback is unbounded.
+    private var nextWarmJob: Job? = null
+
+    // Only warm the head of the actual next track once the current one is buffered.
+    private fun scheduleNextWarm() {
+        nextWarmJob?.cancel()
+        if (destroyed || !player.isPlaying || WestTogether.active || SongDownloads.offlineOnly.value) return
+        nextWarmJob = coroutineScope.launch(Dispatchers.Main) {
+            val current = player.currentMediaItem?.mediaId ?: return@launch
+            while (true) {
+                delay(3000)
+                if (destroyed || !player.isPlaying || WestTogether.active || SongDownloads.offlineOnly.value ||
+                    player.currentMediaItem?.mediaId != current) return@launch
+                val left = player.duration - player.currentPosition
+                if (player.duration <= 0 || left > 20000 || player.bufferedPosition < player.duration-500) continue
+                if (left < 3000 || player.repeatMode == Player.REPEAT_MODE_ONE ||
+                    getSystemService<ConnectivityManager>()?.isActiveNetworkMetered != false) return@launch
+                val index = player.nextMediaItemIndex
+                if (index !in 0 until player.mediaItemCount) return@launch
+                val next = player.getMediaItemAt(index)
+                if (next.mediaId == current || next.mediaId.isBlank() ||
+                    next.localConfiguration?.uri?.scheme in listOf("content","file")) return@launch
+                try { warmHead(next.mediaId, 128L*1024) }
+                catch(e: CancellationException) { throw e }
+                catch(_: Exception) { /* A failed prefetch must not interrupt the queue. */ }
+                return@launch
+            }
+        }
+    }
+
+    private suspend fun warmPartyNext(id: String) = warmHead(id, 2L*1024*1024)
     // No extra player/audio output, and no speculative playlist downloads.
-    private suspend fun warmPartyNext(id: String) = withContext(Dispatchers.IO) {
-        val limit = 2L * 1024 * 1024
+    private suspend fun warmHead(id: String, limit: Long) = withContext(Dispatchers.IO) {
         if (SongDownloads.offlineOnly.value || destroyed || cache.getCachedLength(id, 0L, limit) >= limit) return@withContext
+        if (SongDownloads.fileFor(id) != null) return@withContext
         val source = createDataSourceFactory().createDataSource()
+        if (source is AudioDataSource) source.waitForCache = false
         try {
             source.open(DataSpec.Builder().setUri(id).setKey(id).setLength(limit).build())
             val buffer = ByteArray(32 * 1024)
