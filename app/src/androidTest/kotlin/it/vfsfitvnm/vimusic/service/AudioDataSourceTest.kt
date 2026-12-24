@@ -17,6 +17,67 @@ import org.junit.Test
 
 /** Exercise the real Media3 cache and the same resolver boundary as playback without a live provider. */
 class AudioDataSourceTest {
+    @Test fun compareLegacyAndV6RequestShapesForThirtyTracks() {
+        val chunk = 2 * 1024 * 1024
+        val bytes = ByteArray(chunk * 2 + 777) { (it * 31).toByte() }
+        val buffer = ByteArray(65536)
+        for (i in 0 until 30) {
+            val size = when (i % 5) {
+                0 -> 170001 + i
+                1 -> chunk
+                2 -> chunk + 1
+                3 -> chunk + 100000 + i
+                else -> bytes.size
+            }
+            val offset = if (i < 15) 0 else 3701
+            val spec = DataSpec.Builder().setUri("https://audio.invalid/$i")
+                .setPosition(offset.toLong()).setKey("track-$i").build()
+            val http = ByteArrayDataSource(bytes)
+            val requests = mutableListOf<DataSpec>()
+            val source = PlaybackRanges(object : DataSource by http {
+                override fun open(dataSpec: DataSpec): Long {
+                    requests.add(dataSpec)
+                    return http.open(dataSpec)
+                }
+            })
+            try {
+                assertEquals(-1L, spec.length)
+                assertEquals((size - offset).toLong(), source.openTrack(spec, size.toLong()))
+                var cursor = offset
+                while (true) {
+                    val n = source.read(buffer, 0, buffer.size)
+                    if (n < 0) break
+                    assertTrue(n > 0)
+                    assertArrayEquals(bytes.copyOfRange(cursor, cursor + n), buffer.copyOf(n))
+                    cursor += n
+                }
+                assertEquals(size, cursor)
+                var start = offset.toLong()
+                for (part in requests) {
+                    assertEquals(start, part.position)
+                    assertEquals(minOf(size - start, chunk.toLong()), part.length)
+                    assertEquals(spec.key, part.key)
+                    start += part.length
+                }
+                assertEquals(size.toLong(), start)
+            } finally { source.close() }
+        }
+    }
+
+    @Test fun shortResponseCannotBeCommittedAsACompleteTrack() {
+        val source = PlaybackRanges(ByteArrayDataSource(ByteArray(20)))
+        val spec = DataSpec.Builder().setUri("https://audio.invalid/test").build()
+        try {
+            source.openTrack(spec, 100)
+            val bytes = ByteArray(64)
+            assertEquals(20, source.read(bytes, 0, bytes.size))
+            source.read(bytes, 0, bytes.size)
+            fail("A short response cannot signal normal completion")
+        } catch (_: java.io.EOFException) {
+            // The caller can retry without publishing a truncated cache entry.
+        } finally { source.close() }
+    }
+
     @Test fun retrySkipsBothRejectedUrlsAndStopsIfProviderRepeatsThem() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(context.cacheDir, "retry-" + System.nanoTime())
@@ -341,7 +402,7 @@ class AudioDataSourceTest {
             read(chunk + 17, 41)
             assertEquals(2, lookups)
             assertEquals(listOf(0L, chunk.toLong()), requests.map { it.position })
-            assertEquals(listOf(chunk.toLong(), -1L), requests.map { it.length })
+            assertEquals(listOf(chunk.toLong(), bytes.size.toLong() - chunk), requests.map { it.length })
             assertEquals(listOf("https://audio.invalid/1", "https://audio.invalid/2"),
                 requests.map { it.uri.toString() })
             assertNull(ContentMetadata.getRedirectedUri(cache.getContentMetadata("test-song")))

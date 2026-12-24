@@ -50,6 +50,53 @@ internal fun audioHttpFactory() = DefaultHttpDataSource.Factory()
         .setConnectTimeoutMs(12000)
         .setReadTimeoutMs(16000)
 
+/** Bound a fresh playback read as in 0.5.29, without telling Media3 that the
+ * first range is the entire track. The cache still sees one continuous input.
+ * Explicit ranges, downloads and unknown-length streams are left alone.
+ */
+internal class PlaybackRanges(private val upstream: DataSource) : DataSource by upstream {
+    private var request: DataSpec? = null
+    private var consumed = 0L
+    private var remaining = 0L
+    private var rangeLeft = 0L
+
+    fun openTrack(spec: DataSpec, size: Long?): Long {
+        if (spec.length >= 0 || size == null || size <= spec.position) return upstream.open(spec)
+        request = spec
+        consumed = 0
+        remaining = size - spec.position
+        openNext(spec)
+        return remaining
+    }
+
+    private fun openNext(spec: DataSpec) {
+        rangeLeft = minOf(remaining, 2L * 1024 * 1024)
+        upstream.open(spec.subrange(consumed, rangeLeft))
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        val spec = request ?: return upstream.read(buffer, offset, length)
+        if (remaining == 0L) return -1
+        if (rangeLeft == 0L) {
+            upstream.close()
+            if (SongDownloads.offlineOnly.value) throw OfflineOnlyException()
+            openNext(spec)
+        }
+        val count = upstream.read(buffer, offset, minOf(length.toLong(), rangeLeft).toInt())
+        if (count < 0) throw java.io.EOFException("Incomplete audio range")
+        consumed += count
+        remaining -= count
+        rangeLeft -= count
+        return count
+    }
+
+    override fun close() {
+        request = null
+        upstream.close()
+    }
+}
+
 /** Keep the resolver's request context per track, including concurrent preloads.
  * Only switch between formats offered in this playable response before reading
  * any bytes. A seek or a partial cache must keep its original byte layout.
@@ -67,7 +114,10 @@ internal fun DataSource.openAudio(
     fun start(format: AdaptiveFormat): Pair<AdaptiveFormat, Long> {
         val url = checkNotNull(format.url)
         try {
-            return format to open(request.withUri(Uri.parse(url)))
+            val target = request.withUri(Uri.parse(url))
+            val length = if (this is PlaybackRanges) openTrack(target, format.contentLength)
+                else open(target)
+            return format to length
         } catch (failure: HttpDataSource.InvalidResponseCodeException) {
             if (failure.responseCode == 403) onRejected(url.hashCode())
             throw failure
@@ -190,7 +240,7 @@ internal class AudioDataSource(
     private inner class Stream(
         private val id: String,
         private val direct: DirectPlayback?,
-        private val network: DataSource = http.createDataSource()
+        private val network: DataSource = PlaybackRanges(http.createDataSource())
     ) : DataSource by network {
         private var original: Uri? = null
 
