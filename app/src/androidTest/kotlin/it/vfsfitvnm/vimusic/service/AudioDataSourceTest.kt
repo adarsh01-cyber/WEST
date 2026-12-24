@@ -17,6 +17,29 @@ import org.junit.Test
 
 /** Exercise the real Media3 cache and the same resolver boundary as playback without a live provider. */
 class AudioDataSourceTest {
+    @Test fun offlineModeStopsBeforeNetworkResolution() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(context.cacheDir, "offline-mode-" + System.nanoTime())
+        val database = StandaloneDatabaseProvider(context)
+        val cache = SimpleCache(root, NoOpCacheEvictor(), database)
+        val old = SongDownloads.offlineOnly.value
+        val source = AudioDataSource(cache, DataSource.Factory { ByteArrayDataSource(byteArrayOf(1)) },
+            { null }, { _, _, _ -> }, { null }) { error("Resolver used while offline") }
+        try {
+            SongDownloads.setOffline(true)
+            source.open(DataSpec.Builder().setUri("fixture").setKey("fixture").build())
+            fail("Uncached audio started while offline")
+        } catch (_: OfflineOnlyException) {
+            // Expected before resolution.
+        } finally {
+            SongDownloads.setOffline(old)
+            source.close()
+            cache.release()
+            database.close()
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun offlineSaveReusesVerifiedBytesAndRejectsStaleRevisions() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(context.cacheDir, "save-test-" + System.nanoTime())

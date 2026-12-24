@@ -143,8 +143,8 @@ internal fun ImmersivePlayerDialog(
                 if (drift != null) {
                     scaleX = 1.10f
                     scaleY = 1.10f
-                    translationX = size.width * .04f * drift.value
-                    translationY = size.height * .022f * drift.value
+                    translationX = metrics.widthPixels * .04f * drift.value
+                    translationY = metrics.heightPixels * .022f * drift.value
                 }
             }, animationSpec = tween(if (reducedMotion) 0 else 480)) {
                 AsyncImage(

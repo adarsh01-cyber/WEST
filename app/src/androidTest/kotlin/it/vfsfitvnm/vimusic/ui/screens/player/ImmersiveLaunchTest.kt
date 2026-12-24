@@ -55,6 +55,18 @@ class ImmersiveLaunchTest {
         error("No action for $label")
     }
 
+    @Test fun brandedPosterIsStorySizedEvenWithoutArtwork() {
+        val item = MediaItem.Builder().setMediaId("fixture").build()
+        val bitmap = it.vfsfitvnm.vimusic.sharing.ImmersivePoster.draw(instrumentation.targetContext, item, null)
+        try {
+            check(bitmap.width == 1080 && bitmap.height == 1920)
+            check((284 until 368).any { y -> (364 until 716).any { x ->
+                val color = bitmap.getPixel(x, y)
+                android.graphics.Color.red(color) > 200 && android.graphics.Color.green(color) < 90
+            } })
+        } finally { bitmap.recycle() }
+    }
+
     @Test fun nextSkipsAuthentication() {
         instrumentation.targetContext.preferences.edit()
             .putBoolean("westTasteOnboardingCompletedV1", false).commit()
@@ -94,6 +106,10 @@ class ImmersiveLaunchTest {
                         }
                     }
                     find("Fixture", artwork = true)
+                    find("WEST logo", artwork = true)
+                    find("Save poster")
+                    find("Share story")
+                    tap("Clean")
                     SystemClock.sleep(600)
                     tap("Fixture", artwork = true)
                     tap("Reopen")
