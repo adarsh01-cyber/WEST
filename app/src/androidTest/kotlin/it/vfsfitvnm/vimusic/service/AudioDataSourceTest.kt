@@ -17,6 +17,44 @@ import org.junit.Test
 
 /** Exercise the real Media3 cache and the same resolver boundary as playback without a live provider. */
 class AudioDataSourceTest {
+    @Test fun resumeDownloadsOnlyTheRemainingRange() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(context.cacheDir, "resume-" + System.nanoTime())
+        try {
+            val bytes = "0000ftyp".toByteArray() + ByteArray(262144) { it.toByte() }
+            val id = "abcdef123_-"
+            val track = AdaptiveFormat(itag = 140, mimeType = "audio/mp4",
+                contentLength = bytes.size.toLong(), lastModified = 91L, url = "https://audio.invalid/test")
+            val response = PlayerResponse(PlayerResponse.PlayabilityStatus("OK"), null,
+                PlayerResponse.StreamingData(listOf(track)), PlayerResponse.VideoDetails(id))
+            val offsets = mutableListOf<Long>()
+            val http = DataSource.Factory {
+                val delegate = ByteArrayDataSource(bytes)
+                object : DataSource by delegate {
+                    var reads = 0
+                    override fun open(dataSpec: DataSpec): Long {
+                        offsets.add(dataSpec.position)
+                        return delegate.open(dataSpec)
+                    }
+                    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                        if (offsets.size == 1 && reads++ == 1) throw java.io.IOException("Interrupted")
+                        return delegate.read(buffer, offset, length)
+                    }
+                }
+            }
+            fun runSave() = kotlinx.coroutines.runBlocking {
+                saveDownload(id, null, SongDownloadStore(root), http, { response }, {}, {})
+            }
+            try {
+                runSave()
+                fail("First read must fail")
+            } catch (_: java.io.IOException) { }
+            val saved = runSave()
+            assertEquals(listOf(0L, 65536L), offsets)
+            assertArrayEquals(bytes, saved.file.readBytes())
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun offlineModeStopsBeforeNetworkResolution() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(context.cacheDir, "offline-mode-" + System.nanoTime())

@@ -21,6 +21,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import it.vfsfitvnm.vimusic.MainActivity
+import it.vfsfitvnm.vimusic.ui.screens.localplaylist.DownloadPicker
 import it.vfsfitvnm.vimusic.ui.styling.*
 import it.vfsfitvnm.vimusic.utils.preferences
 import java.io.File
@@ -65,6 +66,31 @@ class ImmersiveLaunchTest {
                 android.graphics.Color.red(color) > 200 && android.graphics.Color.green(color) < 90
             } })
         } finally { bitmap.recycle() }
+    }
+
+    @Test fun playlistPickerDeduplicatesAndAllowsPartialSelection() {
+        val tracks = listOf("abcdef123_-", "abcdef123_-", "abcdef124_-").map { id ->
+            MediaItem.Builder().setMediaId(id)
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(id).build()).build()
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    val palette = DefaultDarkColorPalette
+                    CompositionLocalProvider(LocalAppearance provides Appearance(
+                        palette, typographyOf(palette.text, false, false), RectangleShape
+                    )) {
+                        DownloadPicker(tracks, null) { activity.finish() }
+                    }
+                }
+            }
+            find("2 selected")
+            tap("abcdef123_-")
+            find("1 selected")
+            tap("Select all")
+            find("2 selected")
+            tap("Close")
+        }
     }
 
     @Test fun nextSkipsAuthentication() {

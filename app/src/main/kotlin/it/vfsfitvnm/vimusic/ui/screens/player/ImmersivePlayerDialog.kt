@@ -31,7 +31,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.sharing.ImmersivePoster
-import it.vfsfitvnm.vimusic.utils.forceSeekToPrevious
+import it.vfsfitvnm.vimusic.together.WestTogether
 import it.vfsfitvnm.vimusic.utils.forceSeekToNext
 import kotlinx.coroutines.launch
 import android.widget.Toast
@@ -126,7 +126,11 @@ internal fun ImmersivePlayerDialog(
                         onDragEnd = {
                             if (distance < -64.dp.toPx()) {
                                 binder?.skipToNextOrDiscover() ?: player.forceSeekToNext()
-                            } else if (distance > 64.dp.toPx()) player.forceSeekToPrevious()
+                            } else if (distance > 64.dp.toPx()) {
+                                if (WestTogether.active) WestTogether.control("previous")
+                                else if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem()
+                                else player.seekTo(0L)
+                            }
                         }
                     ) { change, dx -> change.consume(); distance += dx }
                 }

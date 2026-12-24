@@ -186,7 +186,10 @@ internal object SongDownloads {
                             break
                         } catch (e: IOException) {
                             ensureActive()
-                            if (offline.value) continue
+                            if (offline.value) {
+                                update(id, DownloadStatus.Queued)
+                                continue
+                            }
                             if (e is InsufficientStorage || e is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException ||
                                 retries++ >= 2) throw e
                             delay(1000L * retries)
@@ -270,6 +273,7 @@ internal object SongDownloads {
 }
 
 // The playback cache can be released by the service or evicted while a job is queued.
+private class InvalidResumeRange : IOException()
 private data class CachedPrefix(val identity: AudioIdentity, val count: Long)
 
 private fun cachedPrefix(cache: Cache, id: String): CachedPrefix? {
@@ -314,7 +318,7 @@ internal suspend fun saveDownload(
                 null
             }
         }
-        if (complete || match != null) {
+        if (complete || (match != null && store.offset(id, prefix.identity) <= prefix.count)) {
             val reader = CacheDataSource.Factory().setCache(cache)
                 .setCacheWriteDataSinkFactory(null).createDataSource()
             var tail: DataSource? = null
@@ -342,9 +346,10 @@ internal suspend fun saveDownload(
                     if (AudioDataSource.cachedIdentity(cache, id) != prefix.identity) throw IOException("Cache changed")
                     committing = true
                     beforeCommit()
-                })
+                }, revision = if (complete) null else prefix.identity)
             } catch (e: Exception) {
                 context.ensureActive()
+                if (SongDownloads.offlineOnly.value) throw IOException("Paused offline")
                 if (committing || e is InsufficientStorage || e is CancellationException ||
                     (e !is IOException && e !is IllegalStateException)) throw e
                 // A stale cache entry or unsupported range must not leave a partial download.
@@ -355,6 +360,7 @@ internal suspend fun saveDownload(
         }
     }
     context.ensureActive()
+    if (SongDownloads.offlineOnly.value) throw IOException("Paused offline")
     val info = response()
     val initial = selectStream(info.streamingData?.adaptiveFormats.orEmpty(), null, null,
         System.currentTimeMillis() / 1000)
@@ -366,12 +372,14 @@ internal suspend fun saveDownload(
             context.ensureActive()
             val total = checkNotNull(identity.length)
             val (_, length) = resume.openAudio(spec.subrange(offset), info, initial, false)
-            if (length >= 0 && length != total - offset) throw IOException("Unexpected range")
+            if (length >= 0 && length != total - offset) throw InvalidResumeRange()
             return store.save(id, total, read = { buffer ->
                 context.ensureActive()
                 if (SongDownloads.offlineOnly.value) throw IOException("Paused offline")
                 resume.read(buffer, 0, buffer.size)
             }, progress = progress, beforeCommit = beforeCommit, revision = identity, offset = offset)
+        } catch (_: InvalidResumeRange) {
+            // Retry from byte zero if the server no longer honors the requested range.
         } catch (e: androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
             if (e.responseCode != 416 && e.responseCode != 403) throw e
         } finally {
