@@ -57,7 +57,7 @@ jobs:
           profile: pixel_2
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
-          script: ./gradlew --no-daemon --stacktrace -PwestPreview ${{ github.event_name == 'push' && github.ref_name == 'west-v0.6.0' && '-Pandroid.testInstrumentationRunnerArguments.class=it.vfsfitvnm.vimusic.ui.screens.player.ImmersiveLaunchTest' || '' }} :app:connectedDebugAndroidTest
+          script: ./gradlew --no-daemon --stacktrace -PwestPreview ${{ github.event_name == 'push' && github.ref_name == 'west-v0.6.0' && '-Pandroid.testInstrumentationRunnerArguments.class=it.vfsfitvnm.vimusic.ui.screens.player.ImmersiveLaunchTest,it.vfsfitvnm.vimusic.service.AudioDataSourceTest' || '' }} :app:connectedDebugAndroidTest
 
       - name: Upload instrumentation diagnostics
         if: always()

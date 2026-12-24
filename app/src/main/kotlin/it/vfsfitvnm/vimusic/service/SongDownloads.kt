@@ -128,12 +128,15 @@ internal object SongDownloads {
         update(id, DownloadStatus.Running(0))
         val response = resolveAudio(id)
         response.checkPlayable(id)
-        val format = selectStream(response.streamingData?.adaptiveFormats.orEmpty(), null, null,
+        val initial = selectStream(response.streamingData?.adaptiveFormats.orEmpty(), null, null,
             System.currentTimeMillis() / 1000)
         context.ensureActive()
         val source = audioHttpFactory().createDataSource()
         try {
-            val length = source.open(DataSpec.Builder().setUri(checkNotNull(format.url)).setKey(id).build())
+            val (format, length) = source.openAudio(
+                DataSpec.Builder().setUri(id).setKey(id).build(), response, initial,
+                allowAlternative = true
+            )
             val expected = format.contentLength ?: length
             if (expected <= 0 || length >= 0 && length != expected) throw IOException("Invalid audio length")
             val audio = store.save(id, expected, read = { buffer ->

@@ -4,6 +4,7 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
@@ -16,6 +17,59 @@ import org.junit.Test
 
 /** Exercise the real Media3 cache and the same resolver boundary as playback without a live provider. */
 class AudioDataSourceTest {
+    @Test fun rejectedInitialStreamUsesOneOfferedAlternativeAndPreservesContext() {
+        val first = AdaptiveFormat(itag = 251, mimeType = "audio/webm", url = "https://audio.invalid/a")
+        val second = AdaptiveFormat(itag = 140, mimeType = "audio/mp4", url = "https://audio.invalid/b")
+        val response = PlayerResponse(PlayerResponse.PlayabilityStatus("OK"), null,
+            PlayerResponse.StreamingData(listOf(first, second)), PlayerResponse.VideoDetails("id"),
+            streamUserAgent = "WEST-Test")
+        val attempts = mutableListOf<DataSpec>()
+        val bytes = ByteArrayDataSource(byteArrayOf(42, 43))
+        var rejectAll = false
+        val network = object : DataSource by bytes {
+            override fun open(dataSpec: DataSpec): Long {
+                attempts.add(dataSpec)
+                if (rejectAll || dataSpec.uri.toString() == first.url) {
+                    throw HttpDataSource.InvalidResponseCodeException(
+                        403, "Forbidden", null, emptyMap(), dataSpec, ByteArray(0))
+                }
+                return bytes.open(dataSpec)
+            }
+        }
+        val spec = DataSpec.Builder().setKey("id").setUri("id")
+            .setHttpRequestHeaders(mapOf("Accept" to "audio/*")).build()
+        try {
+            val (used, length) = network.openAudio(spec, response, first, true)
+            assertEquals(second, used)
+            assertEquals(2L, length)
+            val result = ByteArray(2)
+            assertEquals(2, network.read(result, 0, 2))
+            assertArrayEquals(byteArrayOf(42, 43), result)
+            assertEquals(listOf(first.url, second.url), attempts.map { it.uri.toString() })
+            assertTrue(attempts.all { it.httpRequestHeaders["User-Agent"] == "WEST-Test" &&
+                it.httpRequestHeaders["Accept"] == "audio/*" && it.key == "id" })
+        } finally {
+            network.close()
+        }
+        rejectAll = true
+        fun rejected(request: DataSpec, allow: Boolean, expected: Int) {
+            attempts.clear()
+            try {
+                network.openAudio(request, response, first, allow)
+                fail("Expected HTTP 403")
+            } catch (e: HttpDataSource.InvalidResponseCodeException) {
+                assertEquals(403, e.responseCode)
+                assertEquals(expected, attempts.size)
+            } finally {
+                network.close()
+            }
+        }
+        rejected(spec, true, 2)
+        rejected(spec, false, 1)
+        rejected(spec.subrange(1), true, 1)
+        rejected(spec.subrange(0, 1), true, 1)
+    }
+
     @Test fun downloadedSongSeeksWithoutCacheOrNetwork() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val folder = File(context.cacheDir, "download-test-" + System.nanoTime())

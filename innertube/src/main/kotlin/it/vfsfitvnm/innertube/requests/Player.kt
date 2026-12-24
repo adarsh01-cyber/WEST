@@ -49,10 +49,12 @@ private fun requestPlayer(
             setRequestProperty("X-Goog-FieldMask", "playabilityStatus.status,playerConfig.audioConfig,streamingData.adaptiveFormats,videoDetails.videoId")
             configure()
         }
+        val userAgent = conn.getRequestProperty("User-Agent")
         conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
         val code = conn.responseCode
         if (code !in 200..299) throw PlayerHttpException(code)
         return decodePlayerResponse(code, conn.inputStream.bufferedReader().use { it.readText() })
+            .copy(streamUserAgent = userAgent)
     } finally {
         conn.disconnect()
     }
@@ -64,8 +66,7 @@ private fun executePlayerRequest(videoId: String, visitorData: String?): PlayerR
         "videoId": "$videoId",
         "playbackContext": {
             "contentPlaybackContext": {
-                "html5Preference": "HTML5_PREF_WANTS",
-                "signatureTimestamp": 20717
+                "html5Preference": "HTML5_PREF_WANTS"
             }
         },
         "contentCheckOk": true,

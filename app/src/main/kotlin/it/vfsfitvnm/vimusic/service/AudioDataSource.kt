@@ -5,6 +5,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.FileDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
@@ -26,7 +27,41 @@ internal data class DirectPlayback(val mediaId: String, val changeFormat: Boolea
 internal fun audioHttpFactory() = DefaultHttpDataSource.Factory()
         .setConnectTimeoutMs(12000)
         .setReadTimeoutMs(16000)
-        .setUserAgent("Mozilla/5.0 (Windows NT 10.0; rv:91.0) Gecko/20100101 Firefox/91.0")
+
+/** Keep the resolver's request context per track, including concurrent preloads.
+ * Only switch between formats offered in this playable response before reading
+ * any bytes. A seek or a partial cache must keep its original byte layout.
+ */
+internal fun DataSource.openAudio(
+    spec: DataSpec,
+    response: PlayerResponse,
+    initial: AdaptiveFormat,
+    allowAlternative: Boolean
+): Pair<AdaptiveFormat, Long> {
+    val request = response.streamUserAgent?.let {
+        spec.withAdditionalHeaders(mapOf("User-Agent" to it))
+    } ?: spec
+    fun start(format: AdaptiveFormat) =
+        format to open(request.withUri(Uri.parse(checkNotNull(format.url))))
+    try {
+        return start(initial)
+    } catch (failure: HttpDataSource.InvalidResponseCodeException) {
+        if (failure.responseCode != 403 || !allowAlternative || spec.position != 0L ||
+            spec.length != androidx.media3.common.C.LENGTH_UNSET.toLong() ||
+            response.playabilityStatus?.status != "OK") throw failure
+        val choices = response.streamingData?.adaptiveFormats.orEmpty()
+            .filter { it.url != initial.url && it.itag != initial.itag }
+        val other = try {
+            selectStream(choices, null, null, System.currentTimeMillis() / 1000)
+        } catch (_: PlayableFormatNotFoundException) {
+            throw failure
+        } catch (_: ExpiredStreamException) {
+            throw failure
+        }
+        close()
+        return start(other)
+    }
+}
 
 internal suspend fun resolveAudio(id: String): PlayerResponse =
     Innertube.player(PlayerBody(videoId = id))?.getOrThrow() ?: throw InterruptedIOException()
@@ -143,12 +178,12 @@ internal class AudioDataSource(
                 savedIdentity(id) ?: throw IncompatibleCacheException()
             } else null
             val exclude = if (direct?.changeFormat == true) savedIdentity(id)?.itag else null
-            val format = selectStream(response.streamingData?.adaptiveFormats.orEmpty(),
+            val initial = selectStream(response.streamingData?.adaptiveFormats.orEmpty(),
                 selected ?: stored, exclude, System.currentTimeMillis() / 1000)
-            if (stored != null && !stored.matches(format)) throw IncompatibleCacheException()
+            if (stored != null && !stored.matches(initial)) throw IncompatibleCacheException()
+            val (format, result) = network.openAudio(dataSpec, response, initial,
+                allowAlternative = selected == null && stored == null && direct == null)
             val identity = AudioIdentity(format.itag, format.contentLength, format.lastModified)
-            // Preserve the exact requested position and length. The cache owns the byte range.
-            val result = network.open(dataSpec.withUri(Uri.parse(checkNotNull(format.url))))
             if (direct == null) {
                 cache.applyContentMetadataMutations(id, ContentMetadataMutations()
                     .set(ITAG, identity.itag.toLong())
