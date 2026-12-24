@@ -17,7 +17,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
-import androidx.compose.ui.draw.scale
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import it.vfsfitvnm.vimusic.Database
+import it.vfsfitvnm.vimusic.sharing.ImmersivePoster
+import it.vfsfitvnm.vimusic.utils.forceSeekToPrevious
+import it.vfsfitvnm.vimusic.utils.forceSeekToNext
+import kotlinx.coroutines.launch
+import android.widget.Toast
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -25,7 +42,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import androidx.compose.ui.draw.clip
@@ -49,7 +65,7 @@ import it.vfsfitvnm.vimusic.utils.semiBold
 import it.vfsfitvnm.vimusic.utils.thumbnail
 
 /** An additional presentation of the *existing* Media3 player, not a second player. */
-@OptIn(ExperimentalAnimationApi::class)
+@OptIn(ExperimentalAnimationApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun ImmersivePlayerDialog(
     player: Player,
@@ -62,14 +78,75 @@ internal fun ImmersivePlayerDialog(
     val artworkSize = maxOf(metrics.widthPixels, metrics.heightPixels).coerceIn(800, 1440)
     val ink = Color(0xFF211C20)
     val metadata = mediaItem.mediaMetadata
+    val context = LocalContext.current
+    val binder = LocalPlayerServiceBinder.current
+    var lyrics by remember(mediaItem.mediaId) { mutableStateOf(false) }
+    var clean by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<MediaItem?>(null) }
+    val scope = rememberCoroutineScope()
+    fun export(item: MediaItem, story: Boolean, uri: android.net.Uri? = null) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                ImmersivePoster.export(context, item, story, uri)
+                if (!story) Toast.makeText(context, "Poster saved", Toast.LENGTH_SHORT).show()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(context, "Could not export the poster", Toast.LENGTH_SHORT).show()
+            } finally { busy = false }
+        }
+    }
+    val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg")) { uri ->
+        if (uri != null) pending?.let { export(it, false, uri) }
+        pending = null
+    }
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (lyrics) lyrics = false else onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
+        val view = LocalView.current
+        DisposableEffect(view, clean) {
+            val window = (view.parent as? DialogWindowProvider)?.window
+            val bars = window?.let { WindowCompat.getInsetsController(it, view) }
+            if (clean) {
+                bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                bars?.hide(WindowInsetsCompat.Type.systemBars())
+            }
+            onDispose { if (clean) bars?.show(WindowInsetsCompat.Type.systemBars()) }
+        }
         Box(Modifier.fillMaxSize().background(Color(0xFFE8DECE))
-            .clickable(onClickLabel = "Return to player", role = Role.Button, onClick = onDismiss)) {
+            .pointerInput(mediaItem.mediaId, lyrics, binder) {
+                if (!lyrics) {
+                    var distance = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { distance = 0f },
+                        onDragEnd = {
+                            if (distance < -64.dp.toPx()) {
+                                binder?.skipToNextOrDiscover() ?: player.forceSeekToNext()
+                            } else if (distance > 64.dp.toPx()) player.forceSeekToPrevious()
+                        }
+                    ) { change, dx -> change.consume(); distance += dx }
+                }
+            }
+            .combinedClickable(onClickLabel = "Return to player", role = Role.Button,
+                onLongClickLabel = "Synced lyrics", onLongClick = { lyrics = true },
+                onClick = { if (lyrics) lyrics = false else onDismiss() })) {
             // Both decodes share a source URL. Let Coil downsample the backdrop off the UI thread.
-            Crossfade(targetState = mediaItem, animationSpec = tween(if (reducedMotion) 0 else 480)) {
+            val drift = if (reducedMotion) null else rememberInfiniteTransition().animateFloat(
+                initialValue = -1f, targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(16000, easing = FastOutSlowInEasing), RepeatMode.Reverse)
+            )
+            Crossfade(targetState = mediaItem, modifier = Modifier.graphicsLayer {
+                if (drift != null) {
+                    scaleX = 1.10f
+                    scaleY = 1.10f
+                    translationX = size.width * .04f * drift.value
+                    translationY = size.height * .022f * drift.value
+                }
+            }, animationSpec = tween(if (reducedMotion) 0 else 480)) {
                 AsyncImage(
                     model = immersiveArtworkRequest(it, artworkSize, 10),
                     contentDescription = null, contentScale = ContentScale.Crop,
@@ -89,25 +166,16 @@ internal fun ImmersivePlayerDialog(
             }
             Image(grain, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             BoxWithConstraints(
-                Modifier.fillMaxSize().systemBarsPadding(),
+                Modifier.fillMaxSize().systemBarsPadding().padding(bottom = if (clean) 0.dp else 48.dp),
                 contentAlignment = Alignment.Center
             ) {
                 val tall = maxHeight > maxWidth && maxHeight >= 460.dp
                 val side = minOf(maxWidth * 0.70f, maxHeight * (if (tall) 0.50f else 0.64f), 480.dp)
                 val shape = RoundedCornerShape(side * 0.055f)
                 Column(Modifier.width(side), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Row(
-                        Modifier.height(side * 0.28f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(side * 0.026f)
-                    ) {
-                        BasicText("WEST", style = type.l.copy(
-                            color = ink, fontWeight = FontWeight.Black,
-                            fontSize = (side.value * 0.106f).sp, letterSpacing = 1.sp
-                        ), maxLines = 1)
-                        // Compensate for the transparent safe area in the adaptive launcher icon.
-                        Image(painterResource(R.drawable.west_launcher_foreground), null,
-                            Modifier.size(side * 0.125f).scale(2.4f))
+                    Box(Modifier.height(side * 0.28f), contentAlignment = Alignment.Center) {
+                        Image(painterResource(R.drawable.west_logo_wordmark_light), "WEST logo",
+                            Modifier.width(side * .46f).aspectRatio(917f / 220f))
                     }
                     Crossfade(
                         targetState = mediaItem,
@@ -144,6 +212,29 @@ internal fun ImmersivePlayerDialog(
                         }
                     }
                 }
+            }
+            if (!clean && !lyrics) {
+                Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    @Composable fun action(label: String, click: () -> Unit) {
+                        BasicText(label, style = type.xs.semiBold.copy(color = ink),
+                            modifier = Modifier.clip(RoundedCornerShape(22.dp))
+                                .clickable(enabled = !busy, onClick = click).padding(13.dp))
+                    }
+                    action(if (busy) "Exporting…" else "Save poster") {
+                        if (android.os.Build.VERSION.SDK_INT >= 29) export(mediaItem, false)
+                        else { pending = mediaItem; saveFile.launch("WEST.jpg") }
+                    }
+                    action("Share story") { export(mediaItem, true) }
+                    action("Clean") { clean = true }
+                }
+            }
+            if (lyrics) {
+                Lyrics(mediaId = mediaItem.mediaId, isDisplayed = true,
+                    onDismiss = { lyrics = false }, size = 320.dp,
+                    mediaMetadataProvider = { metadata }, durationProvider = { player.duration },
+                    ensureSongInserted = { Database.insert(mediaItem) },
+                    modifier = Modifier.fillMaxSize().systemBarsPadding(), preferSynced = true)
             }
         }
     }
@@ -220,7 +311,7 @@ private fun ImmersiveWave(player: Player, reducedMotion: Boolean, ink: Color, mo
             val level = if (frame == 0 || reducedMotion) {
                 resting[i]
             } else bars[i]
-            val half = middle * (0.07f + level * 0.85f)
+            val half = middle * (0.07f + kotlin.math.sqrt(level) * 0.90f)
             drawLine(ink.copy(alpha = 0.86f - 0.32f * i / bars.size),
                 Offset(x, middle - half), Offset(x, middle + half),
                 strokeWidth = pitch * 0.57f, cap = StrokeCap.Round)

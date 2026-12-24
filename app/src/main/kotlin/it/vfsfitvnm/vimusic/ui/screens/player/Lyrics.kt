@@ -91,7 +91,8 @@ fun Lyrics(
     mediaMetadataProvider: () -> MediaMetadata,
     durationProvider: () -> Long,
     ensureSongInserted: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    preferSynced: Boolean = false
 ) {
     AnimatedVisibility(
         visible = isDisplayed,
@@ -103,7 +104,8 @@ fun Lyrics(
         val menuState = LocalMenuState.current
         val currentView = LocalView.current
 
-        var isShowingSynchronizedLyrics by rememberPreference(isShowingSynchronizedLyricsKey, false)
+        var isShowingSynchronizedLyrics by if (preferSynced) remember(mediaId) { mutableStateOf(true) }
+            else rememberPreference(isShowingSynchronizedLyricsKey, false)
 
         var isEditing by remember(mediaId, isShowingSynchronizedLyrics) {
             mutableStateOf(false)
