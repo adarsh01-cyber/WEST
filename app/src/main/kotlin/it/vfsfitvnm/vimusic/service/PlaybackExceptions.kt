@@ -29,6 +29,7 @@ internal enum class PlaybackProblem(val description: String) {
     TIMEOUT("The connection timed out."),
     SERVER("The music service is temporarily unavailable."),
     LINK("The audio link is unavailable."),
+    REPEATED_LINK("No new audio link was available. Try again later."),
     THROTTLED("Too many requests. Wait a little before retrying."),
     RESTRICTED("The music service has restricted this track."),
     SECURE_CONNECTION("Couldn't establish a secure connection."),
@@ -66,6 +67,8 @@ internal fun httpFailure(status: Int, stream: Boolean) = PlaybackFailure(
 internal fun playbackFailure(error: Throwable, code: Int): PlaybackFailure {
     for (cause in generateSequence(error) { it.cause }.take(16)) {
         val problem = when (cause) {
+            is RejectedAudio -> return PlaybackFailure(
+                if (cause.repeated) PlaybackProblem.REPEATED_LINK else PlaybackProblem.LINK, 403)
             is HttpDataSource.InvalidResponseCodeException -> return httpFailure(cause.responseCode, true)
             is OfflineOnlyException -> PlaybackProblem.OFFLINE_ONLY
             is PlayerHttpException -> return httpFailure(cause.status, false)

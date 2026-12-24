@@ -608,7 +608,12 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                     inRoom = WestTogether.active, destroyed = destroyed
                 )) return@launch
 
-            if (plan.direct) directPlayback = DirectPlayback(id, plan.changeFormat)
+            val denied = error.rejectedAudio()
+            if (denied != null) {
+                // A new Media3 period can choose a fresh representation. Never append
+                // this retry to the previous cached bytes or change an active stream.
+                directPlayback = DirectPlayback(id, false, denied.links)
+            } else if (plan.direct) directPlayback = DirectPlayback(id, plan.changeFormat)
             // prepare retains the queue and playback position. Never force play over a user pause.
             player.prepare()
         }
@@ -1233,7 +1238,9 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             if (destroyed || player.currentMediaItem?.mediaId != id || player.playerError !== error) return
             cancelRetry()
             recovery = PlaybackRecovery()
-            directPlayback = null
+            val denied = error.rejectedAudio()
+            directPlayback = if (denied != null && !denied.repeated)
+                DirectPlayback(id, false, denied.links) else null
             player.prepare()
             if (!WestTogether.active) player.play()
         }

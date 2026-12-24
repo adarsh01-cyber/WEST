@@ -41,6 +41,7 @@ private fun requestPlayer(
         .openConnection() as HttpURLConnection
     try {
         conn.apply {
+            useCaches = false
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 8000

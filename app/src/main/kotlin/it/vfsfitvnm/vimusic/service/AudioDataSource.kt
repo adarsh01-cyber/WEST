@@ -22,7 +22,29 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import kotlinx.coroutines.runBlocking
 
-internal data class DirectPlayback(val mediaId: String, val changeFormat: Boolean)
+internal data class DirectPlayback(
+    val mediaId: String,
+    val changeFormat: Boolean,
+    val rejected: Set<Int> = emptySet()
+)
+
+// Keep only short-lived fingerprints, never raw playback links in recovery state.
+internal class RejectedAudio(val links: Set<Int>, val repeated: Boolean = false) :
+    IOException("Audio request rejected")
+
+internal fun Throwable.rejectedAudio(): RejectedAudio? =
+    generateSequence(this) { it.cause }.take(16).filterIsInstance<RejectedAudio>().firstOrNull()
+
+internal fun PlayerResponse.withoutRejected(links: Set<Int>): PlayerResponse {
+    if (links.isEmpty()) return this
+    val streams = streamingData ?: return this
+    val formats = streams.adaptiveFormats ?: return this
+    val remaining = formats.filterNot { it.url?.hashCode()?.let(links::contains) == true }
+    if (remaining.none { it.mimeType.startsWith("audio/") && it.url != null }) {
+        throw RejectedAudio(links, repeated = true)
+    }
+    return copy(streamingData = streams.copy(adaptiveFormats = remaining))
+}
 
 internal fun audioHttpFactory() = DefaultHttpDataSource.Factory()
         .setConnectTimeoutMs(12000)
@@ -36,13 +58,21 @@ internal fun DataSource.openAudio(
     spec: DataSpec,
     response: PlayerResponse,
     initial: AdaptiveFormat,
-    allowAlternative: Boolean
+    allowAlternative: Boolean,
+    onRejected: (Int) -> Unit = {}
 ): Pair<AdaptiveFormat, Long> {
     val request = response.streamUserAgent?.let {
         spec.withAdditionalHeaders(mapOf("User-Agent" to it))
     } ?: spec
-    fun start(format: AdaptiveFormat) =
-        format to open(request.withUri(Uri.parse(checkNotNull(format.url))))
+    fun start(format: AdaptiveFormat): Pair<AdaptiveFormat, Long> {
+        val url = checkNotNull(format.url)
+        try {
+            return format to open(request.withUri(Uri.parse(url)))
+        } catch (failure: HttpDataSource.InvalidResponseCodeException) {
+            if (failure.responseCode == 403) onRejected(url.hashCode())
+            throw failure
+        }
+    }
     try {
         return start(initial)
     } catch (failure: HttpDataSource.InvalidResponseCodeException) {
@@ -170,8 +200,10 @@ internal class AudioDataSource(
         override fun open(dataSpec: DataSpec): Long {
             if (SongDownloads.offlineOnly.value) throw OfflineOnlyException()
             original = dataSpec.uri
-            val response = resolve(id)
-            response.checkPlayable(id)
+            val resolved = resolve(id)
+            resolved.checkPlayable(id)
+            val denied = direct?.rejected.orEmpty()
+            val response = resolved.withoutRejected(denied)
             val stored = if (direct == null && cache.getCachedSpans(id).isNotEmpty()) {
                 savedIdentity(id) ?: throw IncompatibleCacheException()
             } else null
@@ -180,8 +212,15 @@ internal class AudioDataSource(
                 selected ?: stored, exclude, System.currentTimeMillis() / 1000)
             if (stored != null && !stored.matches(initial)) throw IncompatibleCacheException()
             if (SongDownloads.offlineOnly.value) throw OfflineOnlyException()
-            val (format, result) = network.openAudio(dataSpec, response, initial,
-                allowAlternative = selected == null && stored == null && direct == null)
+            val failures = mutableSetOf<Int>()
+            val (format, result) = try {
+                network.openAudio(dataSpec, response, initial,
+                    allowAlternative = selected == null && stored == null && direct == null,
+                    onRejected = { failures.add(it) })
+            } catch (e: HttpDataSource.InvalidResponseCodeException) {
+                if (e.responseCode != 403 || failures.isEmpty()) throw e
+                throw RejectedAudio((denied + failures).toList().takeLast(8).toSet())
+            }
             val identity = AudioIdentity(format.itag, format.contentLength, format.lastModified)
             if (direct == null) {
                 cache.applyContentMetadataMutations(id, ContentMetadataMutations()

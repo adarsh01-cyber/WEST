@@ -17,6 +17,63 @@ import org.junit.Test
 
 /** Exercise the real Media3 cache and the same resolver boundary as playback without a live provider. */
 class AudioDataSourceTest {
+    @Test fun retrySkipsBothRejectedUrlsAndStopsIfProviderRepeatsThem() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(context.cacheDir, "retry-" + System.nanoTime())
+        val db = StandaloneDatabaseProvider(context)
+        val cache = SimpleCache(root, NoOpCacheEvictor(), db)
+        val id = "abcdef123_-"
+        val attempted = mutableListOf<String>()
+        val http = DataSource.Factory {
+            val data = ByteArrayDataSource(byteArrayOf(17, 19))
+            object : DataSource by data {
+                override fun open(dataSpec: DataSpec): Long {
+                    val url = dataSpec.uri.toString()
+                    attempted.add(url)
+                    if (!url.endsWith("fresh")) throw HttpDataSource.InvalidResponseCodeException(
+                        403, "Forbidden", null, emptyMap(), dataSpec, ByteArray(0))
+                    return data.open(dataSpec)
+                }
+            }
+        }
+        val first = AdaptiveFormat(itag = 251, mimeType = "audio/webm", url = "https://audio.invalid/one")
+        val second = first.copy(itag = 140, mimeType = "audio/mp4", url = "https://audio.invalid/two")
+        val fresh = first.copy(url = "https://audio.invalid/fresh")
+        var next: DirectPlayback? = null
+        var formats = listOf(first, second)
+        fun open() {
+            val source = AudioDataSource(cache, http, { next }, { _, _, _ -> }, { null }) {
+                PlayerResponse(PlayerResponse.PlayabilityStatus("OK"), null,
+                    PlayerResponse.StreamingData(formats), PlayerResponse.VideoDetails(id))
+            }
+            try {
+                source.open(DataSpec.Builder().setKey(id).setUri(id).build())
+                val bytes = ByteArray(2)
+                assertEquals(2, source.read(bytes, 0, 2))
+                assertArrayEquals(byteArrayOf(17, 19), bytes)
+            } finally { source.close() }
+        }
+        try {
+            val error = runCatching { open() }.exceptionOrNull() ?: error("Expected rejection")
+            val failure = checkNotNull(error.rejectedAudio())
+            assertEquals(2, failure.links.size)
+            assertEquals(PlaybackProblem.LINK, playbackFailure(error, 0).problem)
+            next = DirectPlayback(id, false, failure.links)
+            val repeated = runCatching { open() }.exceptionOrNull() ?: error("Expected unchanged links")
+            assertEquals(PlaybackProblem.REPEATED_LINK, playbackFailure(repeated, 0).problem)
+            assertEquals(2, attempted.size)
+            formats = listOf(fresh, first, second)
+            open()
+            assertEquals(3, attempted.size)
+            assertEquals(fresh.url, attempted.last())
+            assertTrue(cache.getCachedSpans(id).isEmpty())
+        } finally {
+            cache.release()
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun resumeDownloadsOnlyTheRemainingRange() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(context.cacheDir, "resume-" + System.nanoTime())
